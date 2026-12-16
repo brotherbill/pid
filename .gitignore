@@ -1,0 +1,11 @@
+# Flutter-generated files
+app/.dart_tool/
+app/.flutter-plugins-dependencies
+app/build/
+app/coverage/
+
+# Learner projects and disposable D build output
+dev/*
+!dev/.gitkeep
+**/.pid-tmp-*/
+

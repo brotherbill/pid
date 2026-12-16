@@ -1,0 +1,469 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:pid/src/core/pid_exception.dart';
+import 'package:pid/src/lesson_repository.dart';
+import 'package:pid/src/models.dart';
+import 'package:pid/src/pid_controller.dart';
+import 'package:pid/src/project_activity_monitor.dart';
+import 'package:pid/src/project_store.dart';
+import 'package:pid/src/settings_repository.dart';
+import 'package:pid/src/vscode_integration.dart';
+
+import 'support/repository_fixture.dart';
+
+class FakeActivityMonitor implements ProjectActivityMonitor {
+  FakeActivityMonitor(this.state);
+
+  ProjectActivityState state;
+
+  @override
+  Future<ProjectActivityState> inspect(Project project) async => state;
+}
+
+class FakeRestoreFaultInjector implements RestoreFaultInjector {
+  FakeRestoreFaultInjector([this.faults = const <RestoreFaultPoint>{}]);
+
+  final Set<RestoreFaultPoint> faults;
+
+  @override
+  void check(RestoreFaultPoint point) {
+    if (faults.contains(point)) {
+      throw FileSystemException('injected ${point.name} failure');
+    }
+  }
+}
+
+class RecordingVsCode extends VsCodeIntegration {
+  RecordingVsCode({this.generateError, this.launchError});
+
+  final Object? generateError;
+  final Object? launchError;
+  int configurationCount = 0;
+  int launchCount = 0;
+
+  @override
+  Future<ToolStatus> inspectTools() async => const ToolStatus(
+    codePath: r'C:\VS Code\bin\code.cmd',
+    compilerPath: r'C:\D\dmd.exe',
+    debuggerReady: true,
+    missingExtensions: <String>[],
+  );
+
+  @override
+  Future<void> generateConfiguration(Project project, ToolStatus tools) async {
+    configurationCount++;
+    if (generateError != null) {
+      throw generateError!;
+    }
+    await super.generateConfiguration(project, tools);
+  }
+
+  @override
+  Future<void> launch(Project project, {ToolStatus? tools}) async {
+    launchCount++;
+    if (launchError != null) {
+      throw launchError!;
+    }
+  }
+}
+
+class BlockingProjectStore extends ProjectStore {
+  BlockingProjectStore(super.repositoryRoot);
+
+  final Completer<Project> result = Completer<Project>();
+  final Completer<void> started = Completer<void>();
+
+  @override
+  Future<Project> restoreDefinitiveSandbox(
+    Lesson lesson, {
+    required Future<void> Function(Project) prepareStagedProject,
+  }) {
+    started.complete();
+    return result.future;
+  }
+}
+
+void main() {
+  late RepositoryFixture fixture;
+  late Lesson lesson;
+  late Project definitive;
+  late Project sibling;
+  late FakeActivityMonitor activity;
+  late RecordingVsCode vsCode;
+  late ProjectStore store;
+
+  Future<Map<String, String>> snapshot(Directory directory) async {
+    final Map<String, String> result = <String, String>{};
+    if (!await directory.exists()) {
+      return result;
+    }
+    for (final FileSystemEntity entity
+        in await directory.list(recursive: true, followLinks: false).toList()) {
+      if (entity is File) {
+        result[p.relative(entity.path, from: directory.path)] = await entity
+            .readAsString();
+      }
+    }
+    return result;
+  }
+
+  PidController controllerFor(ProjectStore selectedStore) {
+    final PidController controller = PidController(
+      lessons: LessonRepository(fixture.path),
+      settings: FileSettingsRepository(
+        File(p.join(fixture.path, 'settings.json')),
+      ),
+      projects: selectedStore,
+      vsCode: vsCode,
+    );
+    controller.busy = false;
+    controller.selectedLesson = lesson;
+    controller.selectedProject = definitive;
+    controller.availableProjects = <Project>[definitive, sibling];
+    controller.toolStatus = const ToolStatus(
+      codePath: r'C:\VS Code\bin\code.cmd',
+      compilerPath: r'C:\D\dmd.exe',
+      debuggerReady: true,
+      missingExtensions: <String>[],
+    );
+    return controller;
+  }
+
+  setUp(() async {
+    fixture = await RepositoryFixture.create();
+    lesson = await fixture.addLesson('c01_p001_a_hello_world');
+    final Directory extra = await Directory(
+      p.join(lesson.directory.path, 'doc'),
+    ).create(recursive: true);
+    await File(p.join(extra.path, 'notes.txt'))
+        .writeAsString('original docs\n');
+    activity = FakeActivityMonitor(ProjectActivityState.inactive);
+    vsCode = RecordingVsCode();
+    store = ProjectStore(fixture.path, activityMonitor: activity);
+    definitive = await store.ensureDefinitiveSandbox(lesson);
+    sibling = await store.saveAs(definitive, 'hello_world_saved');
+  });
+
+  tearDown(() async {
+    await fixture.dispose();
+  });
+
+  test(
+    'restore eligibility requires inactive definitive ready project',
+    () async {
+      final PidController controller = controllerFor(store);
+      controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+      expect(controller.canRestoreOriginal, isTrue);
+
+      controller.selectedProjectActivity = ProjectActivityState.active;
+      expect(controller.canRestoreOriginal, isFalse);
+      controller.selectedProjectActivity = ProjectActivityState.unknown;
+      expect(controller.canRestoreOriginal, isFalse);
+      controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+      controller.selectedProject = sibling;
+      expect(controller.canRestoreOriginal, isFalse);
+      controller.selectedProject = definitive;
+      controller.busy = true;
+      expect(controller.canRestoreOriginal, isFalse);
+    },
+  );
+
+  test(
+    'restoration replaces modified source and removes extra files',
+    () async {
+      final String authoritativeSource = await File(
+        p.join(lesson.directory.path, 'src', 'app.d'),
+      ).readAsString();
+      await definitive.sourceFile.writeAsString('learner modification\n');
+      final File extraFile = File(
+        p.join(definitive.directory.path, 'learner-created.txt'),
+      );
+      await extraFile.writeAsString('remove me\n');
+
+      final Project restored = await store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      );
+
+      expect(await restored.sourceFile.readAsString(), authoritativeSource);
+      expect(await extraFile.exists(), isFalse);
+    },
+  );
+
+  test(
+    'restoration preserves authoritative source and saved siblings',
+    () async {
+      final Map<String, String> authoritative = await snapshot(
+        lesson.directory,
+      );
+      final Map<String, String> savedBefore = await snapshot(sibling.directory);
+      await definitive.sourceFile.writeAsString('learner modification\n');
+
+      await store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      );
+
+      expect(await snapshot(lesson.directory), authoritative);
+      expect(await snapshot(sibling.directory), savedBefore);
+    },
+  );
+
+  test('restoration preserves definitive identity and metadata', () async {
+    final Project restored = await store.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: (_) async {},
+    );
+
+    expect(restored.id, definitive.id);
+    expect(restored.name, definitive.name);
+    expect(restored.originLessonId, definitive.originLessonId);
+    expect(restored.createdAt, definitive.createdAt);
+    expect(restored.kind, ProjectKind.definitive);
+    final List<Project> persisted = await store.discoverProjects(lesson);
+    expect(persisted.first.id, definitive.id);
+    expect(persisted.first.createdAt, definitive.createdAt);
+    expect(persisted.first.kind, ProjectKind.definitive);
+  });
+
+  test(
+    'active project rejects restoration without filesystem changes',
+    () async {
+      await definitive.sourceFile.writeAsString('keep active\n');
+      activity.state = ProjectActivityState.active;
+
+      await expectLater(
+        store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {},
+        ),
+        throwsA(isA<PidException>()),
+      );
+
+      expect(await definitive.sourceFile.readAsString(), 'keep active\n');
+    },
+  );
+
+  test(
+    'unknown activity rejects restoration without filesystem changes',
+    () async {
+      await definitive.sourceFile.writeAsString('keep unknown\n');
+      activity.state = ProjectActivityState.unknown;
+
+      await expectLater(
+        store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {},
+        ),
+        throwsA(isA<PidException>()),
+      );
+
+      expect(await definitive.sourceFile.readAsString(), 'keep unknown\n');
+    },
+  );
+
+  test('staging failure preserves the existing sandbox', () async {
+    store = ProjectStore(
+      fixture.path,
+      activityMonitor: activity,
+      restoreFaultInjector: FakeRestoreFaultInjector(const <RestoreFaultPoint>{
+        RestoreFaultPoint.staging,
+      }),
+    );
+    await definitive.sourceFile.writeAsString('keep staging\n');
+
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(
+        isA<RestoreException>().having(
+          (RestoreException error) => error.sandboxUnchanged,
+          'sandboxUnchanged',
+          isTrue,
+        ),
+      ),
+    );
+
+    expect(await definitive.sourceFile.readAsString(), 'keep staging\n');
+  });
+
+  test('publication failure rolls the previous sandbox back', () async {
+    store = ProjectStore(
+      fixture.path,
+      activityMonitor: activity,
+      restoreFaultInjector: FakeRestoreFaultInjector(const <RestoreFaultPoint>{
+        RestoreFaultPoint.publication,
+      }),
+    );
+    await definitive.sourceFile.writeAsString('keep publication\n');
+
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(
+        isA<RestoreException>().having(
+          (RestoreException error) => error.sandboxUnchanged,
+          'sandboxUnchanged',
+          isTrue,
+        ),
+      ),
+    );
+
+    expect(await definitive.sourceFile.readAsString(), 'keep publication\n');
+  });
+
+  test('rollback failure reports the actual recovery problem', () async {
+    store = ProjectStore(
+      fixture.path,
+      activityMonitor: activity,
+      restoreFaultInjector: FakeRestoreFaultInjector(const <RestoreFaultPoint>{
+        RestoreFaultPoint.publication,
+        RestoreFaultPoint.rollback,
+      }),
+    );
+    await definitive.sourceFile.writeAsString('needs recovery\n');
+
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(
+        isA<RestoreException>()
+            .having(
+              (RestoreException error) => error.sandboxUnchanged,
+              'sandboxUnchanged',
+              isFalse,
+            )
+            .having(
+              (RestoreException error) => error.toString(),
+              'message',
+              contains('recovery'),
+            ),
+      ),
+    );
+  });
+
+  test('successful restoration regenerates VS Code configuration', () async {
+    final RecordingVsCode recorder = RecordingVsCode();
+
+    await store.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: (Project staged) async {
+        await recorder.generateConfiguration(
+          staged,
+          const ToolStatus(
+            codePath: r'C:\VS Code\bin\code.cmd',
+            compilerPath: r'C:\D\dmd.exe',
+            debuggerReady: true,
+            missingExtensions: <String>[],
+          ),
+        );
+      },
+    );
+
+    expect(recorder.configurationCount, 1);
+    expect(
+      await File(p.join(definitive.directory.path, '.vscode', 'launch.json'))
+          .exists(),
+      isTrue,
+    );
+  });
+
+  test('successful restoration launches restored project in VS Code', () async {
+    final PidController controller = controllerFor(store);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    await controller.restoreOriginalAndOpen();
+
+    expect(vsCode.configurationCount, 1);
+    expect(vsCode.launchCount, 1);
+    expect(
+      controller.status,
+      'Lesson restored successfully.\nOpening in VS Code…',
+    );
+    expect(controller.selectedProjectActivity, ProjectActivityState.active);
+  });
+
+  test('failed restoration never launches VS Code', () async {
+    activity.state = ProjectActivityState.active;
+    final PidController controller = controllerFor(store);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    await controller.restoreOriginalAndOpen();
+
+    expect(vsCode.launchCount, 0);
+    expect(controller.restoreFailure, isNotNull);
+  });
+
+  test('progress state disables conflicting actions', () async {
+    final BlockingProjectStore blocking = BlockingProjectStore(fixture.path);
+    final PidController controller = controllerFor(blocking);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    final Future<void> restoration = controller.restoreOriginalAndOpen();
+    await blocking.started.future;
+
+    expect(controller.isRestoringOriginal, isTrue);
+    expect(controller.busy, isTrue);
+    expect(controller.canLaunch, isFalse);
+    expect(controller.canSave, isFalse);
+    expect(controller.canRestoreOriginal, isFalse);
+    expect(
+      controller.restoreProgress,
+      'Restoring original lesson…\nPlease wait.',
+    );
+
+    blocking.result.complete(definitive);
+    await restoration;
+  });
+
+  test('success and failure messages match the restore contract', () async {
+    final PidController success = controllerFor(store);
+    success.selectedProjectActivity = ProjectActivityState.inactive;
+    await success.restoreOriginalAndOpen();
+    expect(
+      success.status,
+      'Lesson restored successfully.\nOpening in VS Code…',
+    );
+
+    activity.state = ProjectActivityState.unknown;
+    final PidController failure = controllerFor(store);
+    failure.selectedProjectActivity = ProjectActivityState.inactive;
+    await failure.restoreOriginalAndOpen();
+    expect(
+      failure.restoreFailure,
+      startsWith('Restore failed.\nYour sandbox is unchanged.\nDetails: '),
+    );
+  });
+
+  test('repeated restoration remains safe', () async {
+    final String authoritativeSource = await File(
+      p.join(lesson.directory.path, 'src', 'app.d'),
+    ).readAsString();
+    await definitive.sourceFile.writeAsString('change one\n');
+    final Project first = await store.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: (_) async {},
+    );
+    await first.sourceFile.writeAsString('change two\n');
+    final Project second = await store.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: (_) async {},
+    );
+
+    expect(await second.sourceFile.readAsString(), authoritativeSource);
+    expect(second.id, definitive.id);
+    expect(second.kind, ProjectKind.definitive);
+  });
+}
