@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../core/pid_exception.dart';
 import '../models.dart';
@@ -64,7 +63,17 @@ class _HomePageState extends State<HomePage> {
     if (chapter == controller.chapter) {
       return;
     }
-    await controller.changeChapter(chapter);
+    await _changeChapter(chapter);
+  }
+
+  Future<void> _changeChapter(String value) async {
+    final PidController? controller = widget.controller;
+    if (controller == null) {
+      return;
+    }
+    if (await controller.changeChapter(value)) {
+      _chapterController.text = controller.chapter;
+    }
   }
 
   @override
@@ -98,7 +107,7 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           children: <Widget>[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 SizedBox(
                   width: 160,
@@ -106,18 +115,21 @@ class _HomePageState extends State<HomePage> {
                     controller: _chapterController,
                     focusNode: _chapterFocusNode,
                     enabled: !controller.busy,
-                    maxLength: 2,
                     keyboardType: TextInputType.number,
-                    inputFormatters: <TextInputFormatter>[
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(2),
-                    ],
                     decoration: const InputDecoration(
                       labelText: 'Chapter',
-                      hintText: '01–99',
+                      hintText: '00–90',
                       border: OutlineInputBorder(),
+                      counterText: '',
                     ),
                   ),
+                ),
+                const SizedBox(width: 16),
+                OutlinedButton(
+                  onPressed: controller.busy
+                      ? null
+                      : () => _changeChapter(_chapterController.text),
+                  child: const Text('Refresh Chapter'),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -317,7 +329,7 @@ class _LessonsPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(
-              'Lessons in Chapter ${controller.chapter}',
+              '${controller.availableLessons.length} Lessons in Chapter ${controller.chapter}',
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 12),

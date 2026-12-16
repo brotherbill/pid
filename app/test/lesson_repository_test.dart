@@ -159,10 +159,10 @@ void main() {
       final FileSettingsRepository settings = FileSettingsRepository(file);
 
       expect(await settings.loadSelectedChapter(), '01');
-      await settings.saveSelectedChapter('42');
-      expect(await FileSettingsRepository(file).loadSelectedChapter(), '42');
+      await settings.saveSelectedChapter('8');
+      expect(await FileSettingsRepository(file).loadSelectedChapter(), '08');
       await expectLater(
-        settings.saveSelectedChapter('00'),
+        settings.saveSelectedChapter('91'),
         throwsA(isA<Exception>()),
       );
 

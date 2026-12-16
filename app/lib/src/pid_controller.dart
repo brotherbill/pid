@@ -96,11 +96,12 @@ class PidController extends ChangeNotifier {
     }
   }
 
-  Future<void> changeChapter(String value) async {
-    if (!FileSettingsRepository.isValidChapter(value)) {
-      error = 'Chapter numbers must be 01 through 99.';
+  Future<bool> changeChapter(String value) async {
+    final String? canonical = FileSettingsRepository.canonicalizeChapter(value);
+    if (canonical == null) {
+      error = FileSettingsRepository.validationMessage;
       notifyListeners();
-      return;
+      return false;
     }
 
     busy = true;
@@ -109,7 +110,7 @@ class PidController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      chapter = value;
+      chapter = canonical;
       await settings.saveSelectedChapter(chapter);
       await _loadChapter();
     } catch (caught) {
@@ -118,6 +119,7 @@ class PidController extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+    return true;
   }
 
   void changeFilter(String value) {
@@ -304,7 +306,7 @@ class PidController extends ChangeNotifier {
   }
 
   void showChapterError() {
-    error = 'Chapter numbers must be exactly 01 through 99.';
+    error = FileSettingsRepository.validationMessage;
     notifyListeners();
   }
 

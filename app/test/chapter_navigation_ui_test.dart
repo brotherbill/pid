@@ -49,9 +49,12 @@ class ChapterNavigationController extends PidController {
   }
 
   @override
-  Future<void> changeChapter(String value) async {
-    chapterLoadCount++;
-    await super.changeChapter(value);
+  Future<bool> changeChapter(String value) async {
+    final bool accepted = await super.changeChapter(value);
+    if (accepted) {
+      chapterLoadCount++;
+    }
+    return accepted;
   }
 }
 
@@ -143,6 +146,89 @@ void main() {
     );
   });
 
+  test(
+    'Chapter validation accepts 0, 1, and 90 only within the domain',
+    () async {
+      await controller.changeChapter('0');
+      expect(controller.chapter, '00');
+      expect(controller.availableLessons, isEmpty);
+
+      await controller.changeChapter('1');
+      expect(controller.chapter, '01');
+      expect(controller.availableLessons, hasLength(1));
+
+      await controller.changeChapter('90');
+      expect(controller.chapter, '90');
+      expect(controller.availableLessons, isEmpty);
+
+      controller.chapterLoadCount = 0;
+      for (final String invalid in <String>['', '91', '-1', 'abc']) {
+        await controller.changeChapter(invalid);
+        expect(controller.chapter, '90', reason: 'input: $invalid');
+      }
+      expect(controller.chapterLoadCount, 0);
+    },
+  );
+
+  test(
+    'valid Chapter input uses its canonical two-digit representation',
+    () async {
+      await controller.changeChapter('8');
+
+      expect(controller.chapter, '08');
+      expect((controller.settings as MemorySettingsRepository).chapter, '08');
+    },
+  );
+
+  testWidgets('invalid Chapter input is preserved and rejected on blur', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    await enterChapterAndBlur(tester, 'abc');
+
+    expect(controller.chapterLoadCount, 0);
+    expect(controller.chapter, '01');
+    expect(controller.availableLessons, hasLength(1));
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'abc',
+    );
+    expect(controller.error, isNotNull);
+  });
+
+  testWidgets('invalid Chapter input followed by Refresh does not load', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.enterText(find.byType(TextField).first, '91');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh Chapter'));
+    await tester.pumpAndSettle();
+
+    expect(controller.chapterLoadCount, 0);
+    expect(controller.chapter, '01');
+    expect(controller.availableLessons, hasLength(1));
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      '91',
+    );
+    expect(controller.error, isNotNull);
+  });
+
+  testWidgets('lesson header shows the discovered chapter lesson count', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    expect(find.text('1 Lessons in Chapter 01'), findsOneWidget);
+
+    await enterChapterAndBlur(tester, '02');
+
+    expect(find.text('2 Lessons in Chapter 02'), findsOneWidget);
+    expect(find.text('1 Lessons in Chapter 01'), findsNothing);
+  });
+
   testWidgets('missing Chapter 03 loads on blur without stale lessons', (
     WidgetTester tester,
   ) async {
@@ -172,6 +258,44 @@ void main() {
     expect(controller.chapter, '01');
     expect(controller.availableLessons, hasLength(1));
     expect(controller.selectedLesson?.id, 'c01_p001_a_hello_world');
+  });
+
+  testWidgets('chapter counter is absent and Refresh Chapter shares the row', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    final Finder chapterField = find.byType(TextField).first;
+    final Finder refreshButton = find.widgetWithText(
+      OutlinedButton,
+      'Refresh Chapter',
+    );
+
+    expect(find.text('2/2'), findsNothing);
+    expect(refreshButton, findsOneWidget);
+    final Rect fieldRect = tester.getRect(chapterField);
+    final Rect buttonRect = tester.getRect(refreshButton);
+    expect(
+      buttonRect.center.dy,
+      moreOrLessEquals(fieldRect.center.dy, epsilon: 1),
+    );
+    expect(buttonRect.left - fieldRect.right, moreOrLessEquals(16, epsilon: 1));
+  });
+
+  testWidgets('Refresh Chapter reloads the currently entered chapter', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.enterText(find.byType(TextField).first, '02');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh Chapter'));
+    await tester.pumpAndSettle();
+
+    expect(controller.chapterLoadCount, 1);
+    expect(controller.chapter, '02');
+    expect(controller.availableLessons, hasLength(2));
+    expect(controller.selectedLesson?.id, 'c02_p005_a_writeln');
   });
 
   testWidgets('Load Chapter button is removed', (WidgetTester tester) async {

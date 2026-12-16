@@ -11,6 +11,9 @@ abstract interface class SettingsRepository {
 }
 
 class FileSettingsRepository implements SettingsRepository {
+  static const String validationMessage =
+      'Chapter numbers must be whole numbers from 00 through 90.';
+
   FileSettingsRepository(this.file);
 
   final File file;
@@ -25,8 +28,11 @@ class FileSettingsRepository implements SettingsRepository {
       final Object? decoded = jsonDecode(await file.readAsString());
       if (decoded is Map<String, Object?>) {
         final Object? chapter = decoded['selectedChapter'];
-        if (chapter is String && isValidChapter(chapter)) {
-          return chapter;
+        if (chapter is String) {
+          final String? canonical = canonicalizeChapter(chapter);
+          if (canonical != null) {
+            return canonical;
+          }
         }
       }
     } on FormatException {
@@ -43,8 +49,9 @@ class FileSettingsRepository implements SettingsRepository {
 
   @override
   Future<void> saveSelectedChapter(String chapter) async {
-    if (!isValidChapter(chapter)) {
-      throw const PidException('Chapter numbers must be 01 through 99.');
+    final String? canonical = canonicalizeChapter(chapter);
+    if (canonical == null) {
+      throw const PidException(validationMessage);
     }
 
     try {
@@ -53,7 +60,7 @@ class FileSettingsRepository implements SettingsRepository {
       final File backup = File('${file.path}.bak');
       await temporary.writeAsString(
         const JsonEncoder.withIndent('  ')
-            .convert(<String, Object?>{'selectedChapter': chapter}),
+            .convert(<String, Object?>{'selectedChapter': canonical}),
         flush: true,
       );
       if (await backup.exists()) {
@@ -82,7 +89,18 @@ class FileSettingsRepository implements SettingsRepository {
   }
 
   static bool isValidChapter(String chapter) {
-    return RegExp(r'^(0[1-9]|[1-9][0-9])$').hasMatch(chapter);
+    return canonicalizeChapter(chapter) != null;
+  }
+
+  static String? canonicalizeChapter(String chapter) {
+    if (!RegExp(r'^\d+$').hasMatch(chapter)) {
+      return null;
+    }
+    final int? number = int.tryParse(chapter);
+    if (number == null || number < 0 || number > 90) {
+      return null;
+    }
+    return number.toString().padLeft(2, '0');
   }
 
   factory FileSettingsRepository.forCurrentUser() {

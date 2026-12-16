@@ -1,0 +1,23 @@
+**c09_p19_1_logical_expressions**
+
+- If you are familiar with logical expressions, there is nothing new here.
+- We test with logical expressions
+  - daysInWeek == 7
+    - does daysInWeek variable contain 7? (true)
+  - monthsInYear == 11
+    - does monthsInYear variable contain 11? (false)
+  - existsCoffee || existsTea
+    - || is logical or
+    - a || b means either a is true or b is true or both are true
+    - existsCoffee || existsTea is same as false || true, which is true, because as least one (existsTea) is true
+  - jimShowedUp && bobShowedUp
+    - && is logical and
+    - a && b means both a is true and b is true
+    - jimShowedUp && bobShowedUp is same as true && false, which is false because both aren't true
+    - theirScore < ourScore is same as 3 < 9, which is true
+    - theirScore > ourScore is same as 3 > 9, which is false
+    - theirScore <= ourScore is same as 3 <= 9, which is true
+    - theirScore >= ourScore is same as 3 >= 9, which is false
+  - !existBicycle
+    - ! is logical negation, that is !true is false, and !false is true.
+    - !existsBicycle is same as !false, which is true

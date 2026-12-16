@@ -114,9 +114,10 @@ repository root.
 
 ## Select and open a lesson
 
-1. Enter a two-digit chapter from `01` through `99`, then move focus away
+1. Enter a chapter number from `00` through `90`, then move focus away
    from the chapter field. The selected chapter loads and is stored in
-   `%LOCALAPPDATA%\PiD\settings.json`.
+   `%LOCALAPPDATA%\PiD\settings.json`. Click **Refresh Chapter** to explicitly
+   reload the chapter currently entered in the field.
 2. Choose a lesson. Lessons are ordered by numeric page and then by project
    letter, beginning with `a`.
 3. Optionally filter lessons. Spaces and underscores are equivalent word
