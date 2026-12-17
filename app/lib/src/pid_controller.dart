@@ -46,6 +46,7 @@ class PidController extends ChangeNotifier {
   bool busy = true;
   ProjectActivityState selectedProjectActivity = ProjectActivityState.unknown;
   _RestoreWorkflowState _restoreState = _RestoreWorkflowState.idle;
+  int _lessonSelectionGeneration = 0;
 
   List<Lesson> get filteredLessons =>
       lessons.filterLessons(availableLessons, filter);
@@ -128,6 +129,7 @@ class PidController extends ChangeNotifier {
   }
 
   Future<void> selectLesson(Lesson lesson) async {
+    final int generation = ++_lessonSelectionGeneration;
     busy = true;
     selectedLesson = lesson;
     selectedProject = null;
@@ -138,7 +140,12 @@ class PidController extends ChangeNotifier {
 
     try {
       final Project definitive = await projects.ensureDefinitiveSandbox(lesson);
-      availableProjects = await projects.discoverProjects(lesson);
+      final List<Project> discovered = await projects.discoverProjects(lesson);
+      if (generation != _lessonSelectionGeneration ||
+          selectedLesson?.id != lesson.id) {
+        return;
+      }
+      availableProjects = discovered;
       selectedProject = availableProjects.firstWhere(
         (Project project) => project.id == definitive.id,
         orElse: () => definitive,
@@ -146,10 +153,14 @@ class PidController extends ChangeNotifier {
       await _refreshSelectedProjectActivity();
       status = 'Definitive sandbox is ready.';
     } catch (caught) {
-      _setFailure(caught);
+      if (generation == _lessonSelectionGeneration) {
+        _setFailure(caught);
+      }
     } finally {
-      busy = false;
-      notifyListeners();
+      if (generation == _lessonSelectionGeneration) {
+        busy = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -208,7 +219,7 @@ class PidController extends ChangeNotifier {
 
   Future<void> launchSelectedProject() async {
     final Project? project = selectedProject;
-    if (project == null) {
+    if (project == null || busy) {
       return;
     }
 

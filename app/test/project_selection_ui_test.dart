@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,10 +18,12 @@ import 'support/repository_fixture.dart';
 
 class _VsCode extends VsCodeIntegration {
   int launchCount = 0;
+  final List<String> launchedProjectIds = <String>[];
 
   @override
   Future<void> launch(Project project, {ToolStatus? tools}) async {
     launchCount++;
+    launchedProjectIds.add(project.id);
   }
 }
 
@@ -42,15 +46,55 @@ class _ProjectSelectionController extends PidController {
 
   final _VsCode testVsCode;
   int selectionCount = 0;
+  final Map<String, Completer<void>> lessonLoads = <String, Completer<void>>{};
+  final Map<String, Completer<void>> projectLoads = <String, Completer<void>>{};
+  int lessonSelectionGeneration = 0;
 
   @override
   Future<void> initialize() async {}
+
+  @override
+  Future<void> selectLesson(Lesson lesson) async {
+    final int generation = ++lessonSelectionGeneration;
+    selectedLesson = lesson;
+    selectedProject = null;
+    availableProjects = <Project>[];
+    busy = true;
+    notifyListeners();
+    final Completer<void>? load = lessonLoads[lesson.id];
+    if (load != null) {
+      await load.future;
+    }
+    if (selectedLesson?.id != lesson.id) {
+      return;
+    }
+    final Project project = Project(
+      id: 'project-for-${lesson.id}',
+      name: 'project for ${lesson.displayName}',
+      originLessonId: lesson.id,
+      createdAt: DateTime(2026),
+      kind: ProjectKind.definitive,
+      directory: lesson.directory,
+    );
+    availableProjects = <Project>[project];
+    selectedProject = project;
+    if (generation == lessonSelectionGeneration) {
+      busy = false;
+      notifyListeners();
+    }
+  }
 
   @override
   Future<void> selectProject(Project project) async {
     selectionCount++;
     selectedProject = project;
     selectedProjectActivity = ProjectActivityState.unknown;
+    busy = true;
+    notifyListeners();
+    final Completer<void>? load = projectLoads[project.id];
+    if (load != null) {
+      await load.future;
+    }
     busy = false;
     notifyListeners();
   }
@@ -120,6 +164,433 @@ void main() {
     scrollable.position.jumpTo(offset);
     await tester.pump();
   }
+
+  List<Lesson> lessons(int count) {
+    return List<Lesson>.generate(
+      count,
+      (int index) => Lesson(
+        id: 'lesson-${index + 1}',
+        chapter: '01',
+        page: index + 1,
+        projectLetter: 'a',
+        title: 'lesson_${index + 1}',
+        directory: Directory(fixture.path),
+      ),
+    );
+  }
+
+  void makeReadyToLaunch() {
+    controller.toolStatus = const ToolStatus(
+      codePath: 'code.exe',
+      compilerPath: 'dmd.exe',
+      debuggerReady: true,
+      missingExtensions: <String>[],
+    );
+  }
+
+  Rect waitPanelRect(WidgetTester tester) =>
+      tester.getRect(find.byKey(const Key('lesson-selection-wait-panel')));
+
+  void expectWaitNear(WidgetTester tester, Offset click, Size bounds) {
+    final Rect panel = waitPanelRect(tester);
+    final Rect content = tester.getRect(
+      find
+          .ancestor(
+            of: find.byKey(const Key('lesson-selection-wait-panel')),
+            matching: find.byType(Stack),
+          )
+          .last,
+    );
+    final Offset expected = Offset(
+      (click.dx - content.left + 12).clamp(0, content.width - panel.width),
+      (click.dy - content.top + 12).clamp(0, content.height - panel.height),
+    );
+    expect(
+      panel.left - content.left,
+      moreOrLessEquals(expected.dx, epsilon: 1),
+    );
+    expect(panel.top - content.top, moreOrLessEquals(expected.dy, epsilon: 1));
+    expect(panel.left, greaterThanOrEqualTo(content.left));
+    expect(panel.top, greaterThanOrEqualTo(content.top));
+    expect(panel.right, lessThanOrEqualTo(content.right));
+    expect(panel.bottom, lessThanOrEqualTo(content.bottom));
+    expect(bounds.width, greaterThan(panel.width));
+    expect(bounds.height, greaterThan(panel.height));
+  }
+
+  testWidgets('lesson Busy indicator follows the original click position', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    await controller.selectLesson(controller.selectedLesson!);
+    final Completer<void> load = Completer<void>();
+    controller.lessonLoads['lesson-2'] = load;
+    await pumpPage(tester);
+
+    final Rect row = tester.getRect(find.widgetWithText(ListTile, 'lesson 2'));
+    final Offset click = row.center;
+    await tester.tapAt(click);
+    await tester.pump();
+
+    expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+    expect(
+      find.byKey(const Key('lesson-selection-wait-panel')),
+      findsOneWidget,
+    );
+    expectWaitNear(tester, click, tester.view.physicalSize);
+
+    final TestGesture mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.addPointer(location: click);
+    await mouse.moveTo(click + const Offset(300, 200));
+    await tester.pump();
+    expectWaitNear(tester, click, tester.view.physicalSize);
+
+    final Finder panelIgnorePointers = find.ancestor(
+      of: find.byKey(const Key('lesson-selection-wait-panel')),
+      matching: find.byType(IgnorePointer),
+    );
+    expect(panelIgnorePointers, findsWidgets);
+    expect(
+      panelIgnorePointers.evaluate().any(
+        (Element element) => (element.widget as IgnorePointer).ignoring,
+      ),
+      isTrue,
+    );
+
+    load.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+  });
+
+  for (final (String edge, Offset Function(Rect) point, bool projectList)
+      in <(String, Offset Function(Rect), bool)>[
+        ('top-left', (Rect rect) => rect.topLeft + const Offset(1, 1), false),
+        (
+          'bottom-left',
+          (Rect rect) => rect.bottomLeft + const Offset(1, -1),
+          false,
+        ),
+        ('top-right', (Rect rect) => rect.topRight + const Offset(-1, 1), true),
+        (
+          'bottom-right',
+          (Rect rect) => rect.bottomRight + const Offset(-1, -1),
+          true,
+        ),
+      ]) {
+    testWidgets('Busy indicator clamps at $edge click', (
+      WidgetTester tester,
+    ) async {
+      controller.availableLessons = lessons(12);
+      controller.selectedLesson = controller.availableLessons.first;
+      await controller.selectLesson(controller.selectedLesson!);
+      controller.availableProjects = projects(12);
+      controller.selectedProject = controller.availableProjects.first;
+      await pumpPage(tester);
+
+      if (projectList) {
+        final Completer<void> load = Completer<void>();
+        final Project target = edge.startsWith('top')
+            ? controller.availableProjects.first
+            : controller.availableProjects.last;
+        controller.projectLoads[target.id] = load;
+        if (!edge.startsWith('top')) {
+          final ScrollableState scrollable = tester.state<ScrollableState>(
+            find.ancestor(
+              of: tile('project 1'),
+              matching: find.byType(Scrollable),
+            ),
+          );
+          scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+          await tester.pump();
+        }
+        final Offset click = point(tester.getRect(tile(target.name)));
+        await tester.tapAt(click);
+        await tester.pump();
+        expectWaitNear(tester, click, tester.view.physicalSize);
+        load.complete();
+      } else {
+        final Completer<void> load = Completer<void>();
+        final Lesson target = edge.startsWith('top')
+            ? controller.availableLessons.first
+            : controller.availableLessons.last;
+        controller.lessonLoads[target.id] = load;
+        if (!edge.startsWith('top')) {
+          final ScrollableState scrollable = tester.state<ScrollableState>(
+            find.ancestor(
+              of: find.widgetWithText(ListTile, 'lesson 1'),
+              matching: find.byType(Scrollable),
+            ),
+          );
+          scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+          await tester.pump();
+        }
+        final Offset click = point(
+          tester.getRect(find.widgetWithText(ListTile, target.displayName)),
+        );
+        await tester.tapAt(click);
+        await tester.pump();
+        expectWaitNear(tester, click, tester.view.physicalSize);
+        load.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    });
+  }
+
+  testWidgets('anchored Busy indicator reclamps after window resize', (
+    WidgetTester tester,
+  ) async {
+    controller.availableProjects = projects(3);
+    controller.selectedProject = controller.availableProjects.first;
+    final Completer<void> load = Completer<void>();
+    controller.projectLoads['project-3'] = load;
+    await pumpPage(tester, size: const Size(1500, 900));
+
+    final Offset click =
+        tester.getRect(tile('project 3')).bottomRight - const Offset(1, 1);
+    await tester.tapAt(click);
+    await tester.pump();
+    expectWaitNear(tester, click, tester.view.physicalSize);
+
+    tester.view.physicalSize = const Size(1280, 720);
+    await tester.pump();
+    final Rect panel = waitPanelRect(tester);
+    final Rect content = tester.getRect(
+      find
+          .ancestor(
+            of: find.byKey(const Key('lesson-selection-wait-panel')),
+            matching: find.byType(Stack),
+          )
+          .last,
+    );
+    expect(panel.right, lessThanOrEqualTo(content.right));
+    expect(panel.bottom, lessThanOrEqualTo(content.bottom));
+    expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+
+    load.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('non-mouse Busy uses the single fallback indicator', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    await controller.selectLesson(controller.selectedLesson!);
+    final Completer<void> load = Completer<void>();
+    controller.lessonLoads['lesson-2'] = load;
+    await pumpPage(tester);
+
+    final Future<void> selection = controller.selectLesson(
+      controller.availableLessons[1],
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+    expect(find.byKey(const Key('lesson-selection-wait-panel')), findsNothing);
+    load.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    await selection;
+  });
+
+  testWidgets('lesson list is mouse-only with no tab or navigation handling', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(4);
+    controller.selectedLesson = controller.availableLessons[1];
+    await controller.selectLesson(controller.selectedLesson!);
+    controller.availableProjects = projects(3);
+    controller.selectedProject = controller.availableProjects.first;
+    await pumpPage(tester);
+
+    final Finder lessonCard = find.ancestor(
+      of: find.text('4 Lessons in Chapter 01'),
+      matching: find.byType(Card),
+    );
+    final Finder projectCard = find.ancestor(
+      of: find.text('Projects for lesson 2'),
+      matching: find.byType(Card),
+    );
+    expect(
+      find.descendant(of: lessonCard, matching: find.byType(ExcludeFocus)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: projectCard, matching: find.byType(ExcludeFocus)),
+      findsOneWidget,
+    );
+
+    for (final LogicalKeyboardKey key in <LogicalKeyboardKey>[
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.shiftLeft,
+      LogicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.home,
+      LogicalKeyboardKey.end,
+      LogicalKeyboardKey.pageUp,
+      LogicalKeyboardKey.pageDown,
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+    }
+
+    expect(controller.selectedLesson?.id, 'lesson-2');
+    expect(controller.selectedProject?.id, 'project-1');
+  });
+
+  testWidgets('mouse selection remains highlighted in both lists', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(3);
+    controller.selectedLesson = controller.availableLessons.first;
+    await controller.selectLesson(controller.selectedLesson!);
+    controller.availableProjects = projects(3);
+    controller.selectedProject = controller.availableProjects.first;
+    await pumpPage(tester);
+
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ListTile>(find.widgetWithText(ListTile, 'lesson 2'))
+          .selected,
+      isTrue,
+    );
+
+    controller.availableProjects = projects(3);
+    controller.selectedProject = controller.availableProjects.first;
+    controller.notifyListeners();
+    await tester.pump();
+    await tester.tap(tile('project 3'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(tile('project 3')).selected, isTrue);
+    expect(controller.selectedLesson?.id, 'lesson-2');
+    expect(controller.selectedProject?.id, 'project-3');
+  });
+
+  testWidgets('mouse selection retains Busy indicator and button launch', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    makeReadyToLaunch();
+    await controller.selectLesson(controller.selectedLesson!);
+    final Completer<void> load = Completer<void>();
+    controller.lessonLoads['lesson-2'] = load;
+    await pumpPage(tester);
+
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+    await tester.pump();
+    expect(controller.busy, isTrue);
+    expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+
+    load.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    expect(controller.testVsCode.launchedProjectIds, <String>[
+      'project-for-lesson-2',
+    ]);
+  });
+
+  testWidgets(
+    'Busy lesson navigation shows wait and drops all keyboard input',
+    (WidgetTester tester) async {
+      controller.availableLessons = lessons(4);
+      controller.selectedLesson = controller.availableLessons.first;
+      makeReadyToLaunch();
+      await controller.selectLesson(controller.selectedLesson!);
+      final Completer<void> load = Completer<void>();
+      controller.lessonLoads['lesson-2'] = load;
+      await pumpPage(tester);
+      await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+      await tester.pump();
+
+      expect(controller.busy, isTrue);
+      expect(controller.selectedLesson?.id, 'lesson-2');
+      expect(controller.selectedProject, isNull);
+      expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+
+      for (final LogicalKeyboardKey key in <LogicalKeyboardKey>[
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.home,
+        LogicalKeyboardKey.end,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.arrowDown,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pump();
+        expect(controller.selectedLesson?.id, 'lesson-2');
+        expect(controller.testVsCode.launchCount, 0);
+      }
+
+      load.complete();
+      await tester.pumpAndSettle();
+      expect(controller.busy, isFalse);
+      expect(controller.selectedLesson?.id, 'lesson-2');
+      expect(controller.selectedProject?.originLessonId, 'lesson-2');
+      expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    },
+  );
+
+  testWidgets('stale lesson completion cannot rollback the current selection', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(3);
+    controller.selectedLesson = controller.availableLessons.first;
+    await controller.selectLesson(controller.selectedLesson!);
+    final Completer<void> secondLoad = Completer<void>();
+    final Completer<void> thirdLoad = Completer<void>();
+    controller.lessonLoads['lesson-2'] = secondLoad;
+    controller.lessonLoads['lesson-3'] = thirdLoad;
+    await pumpPage(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+    await tester.pump();
+    final Future<void> thirdSelection = controller.selectLesson(
+      controller.availableLessons[2],
+    );
+    await tester.pump();
+    secondLoad.complete();
+    await tester.pump();
+
+    expect(controller.selectedLesson?.id, 'lesson-3');
+    expect(controller.selectedProject, isNull);
+    expect(controller.busy, isTrue);
+    expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
+
+    thirdLoad.complete();
+    await tester.pumpAndSettle();
+    expect(controller.busy, isFalse);
+    expect(controller.selectedLesson?.id, 'lesson-3');
+    expect(controller.selectedProject?.originLessonId, 'lesson-3');
+    expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    await thirdSelection;
+  });
+
+  testWidgets('mouse and double-click selection remain non-launching', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    await pumpPage(tester);
+
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 1'));
+    await tester.pump();
+    expect(controller.selectedLesson?.id, 'lesson-1');
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
+    await tester.pumpAndSettle();
+
+    expect(controller.selectedLesson?.id, 'lesson-2');
+    expect(controller.testVsCode.launchCount, 0);
+  });
 
   testWidgets('project index is right-aligned immediately before its icon', (
     WidgetTester tester,
@@ -202,51 +673,6 @@ void main() {
     expect(controller.selectedProject?.name, 'project 4');
     expectFullyVisible(tester, 'project 4');
     expectFullyVisible(tester, 'project 5');
-  });
-
-  testWidgets('keyboard navigation supports forward reverse and large jumps', (
-    WidgetTester tester,
-  ) async {
-    controller.availableProjects = projects(12);
-    controller.selectedProject = controller.availableProjects.first;
-    await pumpPage(tester);
-    await tester.tap(tile('project 1'));
-    await tester.pump();
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    expect(controller.selectedProject?.name, 'project 2');
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pumpAndSettle();
-    expect(controller.selectedProject?.name, 'project 1');
-    await tester.sendKeyEvent(LogicalKeyboardKey.end);
-    await tester.pumpAndSettle();
-    expect(controller.selectedProject?.name, 'project 12');
-    expectFullyVisible(tester, 'project 12');
-    await tester.sendKeyEvent(LogicalKeyboardKey.home);
-    await tester.pumpAndSettle();
-    expect(controller.selectedProject?.name, 'project 1');
-    expectFullyVisible(tester, 'project 1');
-    expectFullyVisible(tester, 'project 2');
-  });
-
-  testWidgets('rapid keyboard selection remains associated and visible', (
-    WidgetTester tester,
-  ) async {
-    controller.availableProjects = projects(12);
-    controller.selectedProject = controller.availableProjects.first;
-    await pumpPage(tester);
-    await tester.tap(tile('project 1'));
-    await tester.pump();
-
-    for (int count = 0; count < 9; count++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    }
-    await tester.pumpAndSettle();
-
-    expect(controller.selectedProject?.name, 'project 10');
-    expectFullyVisible(tester, 'project 10');
-    expectFullyVisible(tester, 'project 11');
   });
 
   testWidgets('already-visible pair does not scroll unnecessarily', (

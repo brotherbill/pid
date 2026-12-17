@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../core/pid_exception.dart';
 import '../models.dart';
@@ -27,7 +26,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final FocusNode _chapterFocusNode = FocusNode();
   final ScrollController _lessonScrollController = ScrollController();
   final ScrollController _projectScrollController = ScrollController();
+  final GlobalKey _busyStackKey = GlobalKey();
+  bool _preserveListsDuringSelection = false;
   bool _preserveListsDuringLaunch = false;
+  Offset? _busyClickAnchor;
 
   @override
   void initState() {
@@ -64,6 +66,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _handleControllerChanged() {
     if (mounted) {
+      if (widget.controller?.busy == false) {
+        _busyClickAnchor = null;
+      }
       setState(() {});
     }
   }
@@ -92,6 +97,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _launchSelectedProject(PidController controller) async {
+    if (_preserveListsDuringLaunch || !controller.canLaunch) {
+      return;
+    }
     setState(() {
       _preserveListsDuringLaunch = true;
     });
@@ -104,6 +112,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  Future<void> _selectLesson(PidController controller, Lesson lesson) async {
+    setState(() {
+      _preserveListsDuringSelection = true;
+    });
+    try {
+      await controller.selectLesson(lesson);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _preserveListsDuringSelection = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _selectProject(PidController controller, Project project) async {
+    setState(() {
+      _preserveListsDuringSelection = true;
+    });
+    try {
+      await controller.selectProject(project);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _preserveListsDuringSelection = false;
+        });
+      }
+    }
+  }
+
+  void _captureBusyClick(Offset globalPosition) {
+    setState(() {
+      _busyClickAnchor = globalPosition;
+    });
   }
 
   @override
@@ -121,6 +165,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final PidController controller = widget.controller!;
+    final bool lessonSelectionBusy =
+        controller.busy &&
+        controller.selectedLesson != null &&
+        controller.selectedProject == null;
     return Scaffold(
       appBar: AppBar(
         title: const Text('PiD — Programming in D'),
@@ -215,30 +263,117 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ],
                       ),
                     )
-                  : controller.busy && !_preserveListsDuringLaunch
-                  ? const Center(child: CircularProgressIndicator())
-                  : IgnorePointer(
-                      ignoring: controller.busy,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Expanded(
-                            flex: 4,
-                            child: _LessonsPanel(
-                              controller: controller,
-                              scrollController: _lessonScrollController,
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            flex: 5,
-                            child: _ProjectsPanel(
-                              controller: controller,
-                              scrollController: _projectScrollController,
-                            ),
-                          ),
-                        ],
+                  : controller.busy &&
+                        !_preserveListsDuringSelection &&
+                        !_preserveListsDuringLaunch
+                  ? Center(
+                      child: CircularProgressIndicator(
+                        key: lessonSelectionBusy
+                            ? const Key('lesson-selection-wait')
+                            : null,
                       ),
+                    )
+                  : LayoutBuilder(
+                      builder:
+                          (BuildContext context, BoxConstraints constraints) {
+                            final RenderBox? stackBox =
+                                _busyStackKey.currentContext?.findRenderObject()
+                                    as RenderBox?;
+                            final Offset? localAnchor =
+                                _busyClickAnchor == null || stackBox == null
+                                ? null
+                                : stackBox.globalToLocal(_busyClickAnchor!);
+                            const double indicatorWidth = 52;
+                            const double indicatorHeight = 52;
+                            final double left = localAnchor == null
+                                ? 0
+                                : (localAnchor.dx + 12).clamp(
+                                    0,
+                                    (constraints.maxWidth - indicatorWidth)
+                                        .clamp(0, double.infinity),
+                                  );
+                            final double top = localAnchor == null
+                                ? 0
+                                : (localAnchor.dy + 12).clamp(
+                                    0,
+                                    (constraints.maxHeight - indicatorHeight)
+                                        .clamp(0, double.infinity),
+                                  );
+                            return Stack(
+                              key: _busyStackKey,
+                              children: <Widget>[
+                                IgnorePointer(
+                                  ignoring: controller.busy,
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      Expanded(
+                                        flex: 4,
+                                        child: _LessonsPanel(
+                                          controller: controller,
+                                          scrollController:
+                                              _lessonScrollController,
+                                          onTapDown: _captureBusyClick,
+                                          onSelect: (Lesson lesson) =>
+                                              _selectLesson(controller, lesson),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        flex: 5,
+                                        child: _ProjectsPanel(
+                                          controller: controller,
+                                          scrollController:
+                                              _projectScrollController,
+                                          onTapDown: _captureBusyClick,
+                                          onSelect: (Project project) =>
+                                              _selectProject(
+                                                controller,
+                                                project,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (controller.busy && localAnchor != null)
+                                  Positioned(
+                                    left: left,
+                                    top: top,
+                                    child: IgnorePointer(
+                                      child: SizedBox(
+                                        key: const Key(
+                                          'lesson-selection-wait-panel',
+                                        ),
+                                        width: indicatorWidth,
+                                        height: indicatorHeight,
+                                        child: Material(
+                                          elevation: 2,
+                                          borderRadius: BorderRadius.circular(
+                                            20,
+                                          ),
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .surface,
+                                          child: const Center(
+                                            child: SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: CircularProgressIndicator(
+                                                key: Key(
+                                                  'lesson-selection-wait',
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                     ),
             ),
             const SizedBox(height: 16),
@@ -357,10 +492,14 @@ class _LessonsPanel extends StatefulWidget {
   const _LessonsPanel({
     required this.controller,
     required this.scrollController,
+    required this.onTapDown,
+    required this.onSelect,
   });
 
   final PidController controller;
   final ScrollController scrollController;
+  final void Function(Offset globalPosition) onTapDown;
+  final Future<void> Function(Lesson lesson) onSelect;
 
   @override
   State<_LessonsPanel> createState() => _LessonsPanelState();
@@ -479,50 +618,58 @@ class _LessonsPanelState extends State<_LessonsPanel> {
               )
             else
               Expanded(
-                child: ListView.builder(
-                  controller: widget.scrollController,
-                  itemExtent: _lessonTileExtent,
-                  itemCount: lessons.length,
-                  itemBuilder: (BuildContext context, int index) {
-                    final Lesson lesson = lessons[index];
-                    final int lessonIndex =
-                        controller.availableLessons.indexWhere(
-                          (Lesson availableLesson) =>
-                              availableLesson.id == lesson.id,
-                        ) +
-                        1;
-                    final bool selected =
-                        controller.selectedLesson?.id == lesson.id;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: ListTile(
-                        key: _keyFor(lesson),
-                        selected: selected,
-                        selectedTileColor: Theme.of(context)
-                            .colorScheme
-                            .secondaryContainer,
-                        selectedColor: Theme.of(context)
-                            .colorScheme
-                            .onSecondaryContainer,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        leading: SizedBox(
-                          width: 48,
-                          child: Text(
-                            '$lessonIndex',
-                            textAlign: TextAlign.right,
-                            style: const TextStyle(fontSize: 24),
+                child: ExcludeFocus(
+                  child: ListView.builder(
+                    controller: widget.scrollController,
+                    itemExtent: _lessonTileExtent,
+                    itemCount: lessons.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final Lesson lesson = lessons[index];
+                      final int lessonIndex =
+                          controller.availableLessons.indexWhere(
+                            (Lesson availableLesson) =>
+                                availableLesson.id == lesson.id,
+                          ) +
+                          1;
+                      final bool selected =
+                          controller.selectedLesson?.id == lesson.id;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Listener(
+                          onPointerDown: (PointerDownEvent event) =>
+                              widget.onTapDown(event.position),
+                          child: ListTile(
+                            key: _keyFor(lesson),
+                            selected: selected,
+                            selectedTileColor: Theme.of(context)
+                                .colorScheme
+                                .secondaryContainer,
+                            selectedColor: Theme.of(context)
+                                .colorScheme
+                                .onSecondaryContainer,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            leading: SizedBox(
+                              width: 48,
+                              child: Text(
+                                '$lessonIndex',
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(fontSize: 24),
+                              ),
+                            ),
+                            title: Text(lesson.displayName),
+                            subtitle: Text(
+                              'Page ${lesson.page} · project ${lesson.projectLetter}',
+                            ),
+                            onTap: () {
+                              widget.onSelect(lesson);
+                            },
                           ),
                         ),
-                        title: Text(lesson.displayName),
-                        subtitle: Text(
-                          'Page ${lesson.page} · project ${lesson.projectLetter}',
-                        ),
-                        onTap: () => controller.selectLesson(lesson),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
           ],
@@ -536,10 +683,14 @@ class _ProjectsPanel extends StatefulWidget {
   const _ProjectsPanel({
     required this.controller,
     required this.scrollController,
+    required this.onTapDown,
+    required this.onSelect,
   });
 
   final PidController controller;
   final ScrollController scrollController;
+  final void Function(Offset globalPosition) onTapDown;
+  final Future<void> Function(Project project) onSelect;
 
   @override
   State<_ProjectsPanel> createState() => _ProjectsPanelState();
@@ -548,15 +699,8 @@ class _ProjectsPanel extends StatefulWidget {
 class _ProjectsPanelState extends State<_ProjectsPanel> {
   static const double _projectTileExtent = 78;
 
-  final FocusNode _focusNode = FocusNode();
   final Map<String, GlobalKey> _projectKeys = <String, GlobalKey>{};
   bool _visibilityScheduled = false;
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
 
   GlobalKey _keyFor(Project project) {
     return _projectKeys.putIfAbsent(project.id, GlobalKey.new);
@@ -641,37 +785,6 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
     }
   }
 
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
-
-    final List<Project> projects = widget.controller.availableProjects;
-    if (projects.isEmpty) {
-      return KeyEventResult.ignored;
-    }
-    final int selectedIndex = projects.indexWhere(
-      (Project project) => project.id == widget.controller.selectedProject?.id,
-    );
-    int targetIndex;
-    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      targetIndex = (selectedIndex + 1).clamp(0, projects.length - 1).toInt();
-    } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      targetIndex = (selectedIndex - 1).clamp(0, projects.length - 1).toInt();
-    } else if (event.logicalKey == LogicalKeyboardKey.home) {
-      targetIndex = 0;
-    } else if (event.logicalKey == LogicalKeyboardKey.end) {
-      targetIndex = projects.length - 1;
-    } else {
-      return KeyEventResult.ignored;
-    }
-
-    if (selectedIndex != targetIndex) {
-      widget.controller.navigateToProject(projects[targetIndex]);
-    }
-    return KeyEventResult.handled;
-  }
-
   @override
   Widget build(BuildContext context) {
     final PidController controller = widget.controller;
@@ -697,9 +810,7 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
               )
             else
               Expanded(
-                child: Focus(
-                  focusNode: _focusNode,
-                  onKeyEvent: _handleKeyEvent,
+                child: ExcludeFocus(
                   child: ListView.builder(
                     controller: widget.scrollController,
                     itemExtent: _projectTileExtent,
@@ -711,39 +822,42 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                           controller.selectedProject?.id == project.id;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: ListTile(
-                          key: _keyFor(project),
-                          selected: selected,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          leading: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              SizedBox(
-                                width: 48,
-                                child: Text(
-                                  '${index + 1}',
-                                  textAlign: TextAlign.right,
-                                  style: const TextStyle(fontSize: 24),
+                        child: Listener(
+                          onPointerDown: (PointerDownEvent event) =>
+                              widget.onTapDown(event.position),
+                          child: ListTile(
+                            key: _keyFor(project),
+                            selected: selected,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            leading: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                SizedBox(
+                                  width: 48,
+                                  child: Text(
+                                    '${index + 1}',
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(fontSize: 24),
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Icon(
-                                project.kind == ProjectKind.definitive
-                                    ? Icons.inventory_2
-                                    : Icons.content_copy,
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Icon(
+                                  project.kind == ProjectKind.definitive
+                                      ? Icons.inventory_2
+                                      : Icons.content_copy,
+                                ),
+                              ],
+                            ),
+                            title: Text(project.name),
+                            subtitle: Text(
+                              '${project.kindLabel} · ${project.createdAt.toLocal().toIso8601String()}',
+                            ),
+                            onTap: () {
+                              widget.onSelect(project);
+                            },
                           ),
-                          title: Text(project.name),
-                          subtitle: Text(
-                            '${project.kindLabel} · ${project.createdAt.toLocal().toIso8601String()}',
-                          ),
-                          onTap: () {
-                            _focusNode.requestFocus();
-                            controller.selectProject(project);
-                          },
                         ),
                       );
                     },
