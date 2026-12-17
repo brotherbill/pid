@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'core/pid_exception.dart';
+import 'custom_lesson_store.dart';
 import 'lesson_repository.dart';
 import 'models.dart';
 import 'project_store.dart';
@@ -10,11 +11,14 @@ import 'vscode_integration.dart';
 
 enum _RestoreWorkflowState { idle, restoring, opening }
 
+enum LessonTab { pidLessons, myLessons }
+
 class PidController extends ChangeNotifier {
   PidController({
     required this.lessons,
     required this.settings,
     required this.projects,
+    required this.customLessons,
     required this.vsCode,
   });
 
@@ -24,6 +28,7 @@ class PidController extends ChangeNotifier {
       lessons: LessonRepository(repositoryRoot),
       settings: FileSettingsRepository.forCurrentUser(),
       projects: ProjectStore(repositoryRoot),
+      customLessons: CustomLessonStore(repositoryRoot),
       vsCode: VsCodeIntegration(),
     );
   }
@@ -31,33 +36,65 @@ class PidController extends ChangeNotifier {
   final LessonRepository lessons;
   final SettingsRepository settings;
   final ProjectStore projects;
+  final CustomLessonStore customLessons;
   final VsCodeIntegration vsCode;
 
+  LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
   String filter = '';
+  String customFilter = '';
+  CustomLessonSort customLessonSort = CustomLessonSort.name;
+  CustomLessonSort customProjectSort = CustomLessonSort.name;
   List<Lesson> availableLessons = <Lesson>[];
   List<Project> availableProjects = <Project>[];
+  List<CustomLesson> availableCustomLessons = <CustomLesson>[];
+  List<Project> availableCustomProjects = <Project>[];
   Lesson? selectedLesson;
   Project? selectedProject;
+  CustomLesson? selectedCustomLesson;
+  Project? selectedCustomProject;
   ToolStatus? toolStatus;
   String? error;
   String? status;
   String? restoreFailure;
   bool busy = true;
   ProjectActivityState selectedProjectActivity = ProjectActivityState.unknown;
+  ProjectActivityState selectedCustomProjectActivity =
+      ProjectActivityState.unknown;
   _RestoreWorkflowState _restoreState = _RestoreWorkflowState.idle;
   int _lessonSelectionGeneration = 0;
+  int _customLessonSelectionGeneration = 0;
 
   List<Lesson> get filteredLessons =>
       lessons.filterLessons(availableLessons, filter);
 
+  List<CustomLesson> get filteredCustomLessons {
+    final String normalized = customFilter.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      return availableCustomLessons;
+    }
+    return availableCustomLessons
+        .where(
+          (CustomLesson lesson) =>
+              lesson.name.toLowerCase().contains(normalized),
+        )
+        .toList();
+  }
+
+  Project? get activeSelectedProject =>
+      tab == LessonTab.pidLessons ? selectedProject : selectedCustomProject;
+
   bool get canLaunch =>
       !busy &&
-      selectedProject != null &&
+      activeSelectedProject != null &&
       toolStatus != null &&
       toolStatus!.isReady;
 
-  bool get canSave => !busy && selectedProject != null;
+  bool get canDeleteCustomLesson =>
+      tab == LessonTab.myLessons && !busy && selectedCustomLesson != null;
+
+  bool get canDeleteCustomProject =>
+      tab == LessonTab.myLessons && !busy && selectedCustomProject != null;
 
   bool get isRestoringOriginal =>
       _restoreState == _RestoreWorkflowState.restoring;
@@ -86,7 +123,10 @@ class PidController extends ChangeNotifier {
 
     try {
       chapter = await settings.loadSelectedChapter();
+      customLessonSort = await settings.loadCustomLessonSort();
+      customProjectSort = await settings.loadCustomProjectSort();
       await _loadChapter();
+      await _loadCustomLessons();
       await refreshTools();
       status = 'Chapter $chapter loaded.';
     } catch (caught) {
@@ -125,6 +165,21 @@ class PidController extends ChangeNotifier {
 
   void changeFilter(String value) {
     filter = value;
+    notifyListeners();
+  }
+
+  void changeCustomFilter(String value) {
+    customFilter = value;
+    notifyListeners();
+  }
+
+  void changeTab(LessonTab value) {
+    if (tab == value) {
+      return;
+    }
+    tab = value;
+    error = null;
+    status = null;
     notifyListeners();
   }
 
@@ -174,6 +229,55 @@ class PidController extends ChangeNotifier {
     }
   }
 
+  Future<void> selectCustomLesson(CustomLesson lesson) async {
+    final int generation = ++_customLessonSelectionGeneration;
+    busy = true;
+    selectedCustomLesson = lesson;
+    selectedCustomProject = null;
+    availableCustomProjects = <Project>[];
+    error = null;
+    status = null;
+    notifyListeners();
+
+    try {
+      final List<Project> discovered = await customLessons.discoverProjects(
+        lesson,
+        sortBy: customProjectSort,
+      );
+      if (generation != _customLessonSelectionGeneration ||
+          selectedCustomLesson?.id != lesson.id) {
+        return;
+      }
+      availableCustomProjects = discovered;
+      selectedCustomProject = availableCustomProjects.firstOrNull;
+      await _refreshSelectedCustomProjectActivity();
+    } catch (caught) {
+      if (generation == _customLessonSelectionGeneration) {
+        _setFailure(caught);
+      }
+    } finally {
+      if (generation == _customLessonSelectionGeneration) {
+        busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> selectCustomProject(Project project) async {
+    busy = true;
+    selectedCustomProject = project;
+    selectedCustomProjectActivity = ProjectActivityState.unknown;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      await _refreshSelectedCustomProjectActivity();
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> navigateToProject(Project project) async {
     selectedProject = project;
     selectedProjectActivity = ProjectActivityState.unknown;
@@ -188,36 +292,11 @@ class PidController extends ChangeNotifier {
     }
   }
 
-  Future<void> saveProjectAs(String name) async {
-    final Project? source = selectedProject;
-    if (source == null) {
+  Future<void> launchSelectedProject() async {
+    if (tab == LessonTab.myLessons) {
+      await _launchSelectedCustomProject();
       return;
     }
-
-    busy = true;
-    error = null;
-    status = null;
-    notifyListeners();
-
-    try {
-      final Project saved = await projects.saveAs(source, name);
-      if (selectedLesson != null) {
-        availableProjects = await projects.discoverProjects(selectedLesson!);
-      }
-      selectedProject = availableProjects.firstWhere(
-        (Project project) => project.id == saved.id,
-        orElse: () => saved,
-      );
-      status = 'Saved ${saved.name} as an independent project.';
-    } catch (caught) {
-      _setFailure(caught);
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
-  }
-
-  Future<void> launchSelectedProject() async {
     final Project? project = selectedProject;
     if (project == null || busy) {
       return;
@@ -229,9 +308,143 @@ class PidController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await vsCode.launch(project);
+      await vsCode.launch(project, tools: toolStatus);
       selectedProjectActivity = ProjectActivityState.active;
       status = 'Opened ${project.name} in a new VS Code window.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _launchSelectedCustomProject() async {
+    final Project? project = selectedCustomProject;
+    if (project == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      await vsCode.launch(project, tools: toolStatus);
+      await customLessons.recordOpened(project);
+      selectedCustomProjectActivity = ProjectActivityState.active;
+      await _reloadCustomLessons(preferredLessonId: project.originLessonId);
+      await _reloadSelectedCustomLesson(preferredProjectId: project.id);
+      status = 'Opened ${project.name} in a new VS Code window.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> createCustomLesson(String lessonName, String projectName) async {
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      final ToolStatus? tools = toolStatus;
+      if (tools == null || !tools.isReady) {
+        throw PidException(
+          'VS Code cannot be configured yet.',
+          tools?.problemMessage ?? 'Tool detection has not completed.',
+        );
+      }
+      final CustomLesson created = await customLessons.createLesson(
+        lessonName,
+        projectName,
+        prepareProject: (Project project) =>
+            vsCode.generateConfiguration(project, tools),
+      );
+      tab = LessonTab.myLessons;
+      await _reloadCustomLessons(preferredLessonId: created.id);
+      await _reloadSelectedCustomLesson(
+        preferredProjectId: created.firstProject?.id,
+      );
+      status = 'Created ${created.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteCustomLesson() async {
+    final CustomLesson? lesson = selectedCustomLesson;
+    if (lesson == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      await customLessons.deleteLesson(lesson);
+      await _reloadCustomLessons();
+      await _reloadSelectedCustomLesson();
+      status = 'Deleted ${lesson.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteCustomProject() async {
+    final Project? project = selectedCustomProject;
+    if (project == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      await customLessons.deleteProject(project);
+      await _reloadSelectedCustomLesson();
+      status = 'Deleted ${project.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> changeCustomLessonSort(CustomLessonSort value) async {
+    customLessonSort = value;
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      await settings.saveCustomLessonSort(value);
+      await _reloadCustomLessons(preferredLessonId: selectedCustomLesson?.id);
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> changeCustomProjectSort(CustomLessonSort value) async {
+    customProjectSort = value;
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      await settings.saveCustomProjectSort(value);
+      await _reloadSelectedCustomLesson(
+        preferredProjectId: selectedCustomProject?.id,
+      );
     } catch (caught) {
       _setFailure(caught);
     } finally {
@@ -353,6 +566,28 @@ class PidController extends ChangeNotifier {
     }
   }
 
+  Future<void> _refreshSelectedCustomProjectActivity() async {
+    final Project? project = selectedCustomProject;
+    selectedCustomProjectActivity = ProjectActivityState.unknown;
+    if (project == null) {
+      return;
+    }
+    try {
+      final ProjectActivityState activity = await projects.inspectActivity(
+        project,
+      );
+      if (selectedCustomProject?.id == project.id) {
+        selectedCustomProjectActivity = activity;
+      }
+    } catch (caught) {
+      if (selectedCustomProject?.id == project.id) {
+        selectedCustomProjectActivity = ProjectActivityState.unknown;
+        error =
+            'Project activity could not be determined. Details: ${_errorDetail(caught)}';
+      }
+    }
+  }
+
   Future<void> _loadChapter() async {
     availableLessons = lessons.discoverLessons(chapter);
     selectedLesson = null;
@@ -362,6 +597,45 @@ class PidController extends ChangeNotifier {
     if (availableLessons.isNotEmpty) {
       await selectLesson(availableLessons.first);
     }
+  }
+
+  Future<void> _loadCustomLessons() async {
+    await _reloadCustomLessons();
+    await _reloadSelectedCustomLesson();
+  }
+
+  Future<void> _reloadCustomLessons({String? preferredLessonId}) async {
+    final String? previousId = preferredLessonId ?? selectedCustomLesson?.id;
+    availableCustomLessons = await customLessons.discoverLessons(
+      sortBy: customLessonSort,
+    );
+    selectedCustomLesson = availableCustomLessons
+        .cast<CustomLesson?>()
+        .firstWhere(
+          (CustomLesson? lesson) => lesson?.id == previousId,
+          orElse: () => availableCustomLessons.firstOrNull,
+        );
+    if (selectedCustomLesson == null) {
+      availableCustomProjects = <Project>[];
+      selectedCustomProject = null;
+    }
+  }
+
+  Future<void> _reloadSelectedCustomLesson({String? preferredProjectId}) async {
+    final CustomLesson? lesson = selectedCustomLesson;
+    if (lesson == null) {
+      return;
+    }
+    final String? previousId = preferredProjectId ?? selectedCustomProject?.id;
+    availableCustomProjects = await customLessons.discoverProjects(
+      lesson,
+      sortBy: customProjectSort,
+    );
+    selectedCustomProject = availableCustomProjects.cast<Project?>().firstWhere(
+      (Project? project) => project?.id == previousId,
+      orElse: () => availableCustomProjects.firstOrNull,
+    );
+    await _refreshSelectedCustomProjectActivity();
   }
 
   void _setFailure(Object caught) {

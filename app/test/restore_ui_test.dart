@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:pid/src/lesson_repository.dart';
+import 'package:pid/src/custom_lesson_store.dart';
 import 'package:pid/src/models.dart';
 import 'package:pid/src/pid_controller.dart';
 import 'package:pid/src/project_store.dart';
@@ -22,6 +23,7 @@ class RestoreUiController extends PidController {
           File('${fixture.path}${Platform.pathSeparator}settings.json'),
         ),
         projects: ProjectStore(fixture.path),
+        customLessons: CustomLessonStore(fixture.path),
         vsCode: VsCodeIntegration(),
       );
   bool restoringForTest = false;
@@ -193,10 +195,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    final OutlinedButton save = tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, 'Save Project As...').first,
-    );
-    expect(save.onPressed, isNull);
+    expect(find.text('Save Project As...'), findsNothing);
   });
 
   testWidgets('restore failure detail is selectable and has Close', (

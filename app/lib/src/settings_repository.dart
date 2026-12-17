@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'core/pid_exception.dart';
+import 'custom_lesson_store.dart';
 
 abstract interface class SettingsRepository {
   Future<String> loadSelectedChapter();
   Future<void> saveSelectedChapter(String chapter);
+  Future<CustomLessonSort> loadCustomLessonSort();
+  Future<void> saveCustomLessonSort(CustomLessonSort sort);
+  Future<CustomLessonSort> loadCustomProjectSort();
+  Future<void> saveCustomProjectSort(CustomLessonSort sort);
 }
 
 class FileSettingsRepository implements SettingsRepository {
@@ -20,30 +25,14 @@ class FileSettingsRepository implements SettingsRepository {
 
   @override
   Future<String> loadSelectedChapter() async {
-    if (!await file.exists()) {
-      return '01';
-    }
-
-    try {
-      final Object? decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?>) {
-        final Object? chapter = decoded['selectedChapter'];
-        if (chapter is String) {
-          final String? canonical = canonicalizeChapter(chapter);
-          if (canonical != null) {
-            return canonical;
-          }
-        }
+    final Map<String, Object?> settings = await _readSettings();
+    final Object? chapter = settings['selectedChapter'];
+    if (chapter is String) {
+      final String? canonical = canonicalizeChapter(chapter);
+      if (canonical != null) {
+        return canonical;
       }
-    } on FormatException {
-      throw const PidException(
-        'PiD settings could not be read.',
-        'Fix or remove the settings file, then restart PiD.',
-      );
-    } catch (error) {
-      throw PidException('PiD settings could not be read.', error.toString());
     }
-
     return '01';
   }
 
@@ -54,13 +43,83 @@ class FileSettingsRepository implements SettingsRepository {
       throw const PidException(validationMessage);
     }
 
+    await _updateSettings(
+      'selectedChapter',
+      canonical,
+      'PiD could not save the selected chapter.',
+    );
+  }
+
+  @override
+  Future<CustomLessonSort> loadCustomLessonSort() async =>
+      _sortFromSettings(await _readSettings(), 'customLessonSort');
+
+  @override
+  Future<void> saveCustomLessonSort(CustomLessonSort sort) => _updateSettings(
+    'customLessonSort',
+    sort.name,
+    'PiD could not save the custom lesson sort preference.',
+  );
+
+  @override
+  Future<CustomLessonSort> loadCustomProjectSort() async =>
+      _sortFromSettings(await _readSettings(), 'customProjectSort');
+
+  @override
+  Future<void> saveCustomProjectSort(CustomLessonSort sort) => _updateSettings(
+    'customProjectSort',
+    sort.name,
+    'PiD could not save the custom project sort preference.',
+  );
+
+  CustomLessonSort _sortFromSettings(
+    Map<String, Object?> settings,
+    String key,
+  ) {
+    final Object? raw = settings[key];
+    final String? value = raw is String ? raw : null;
+    return CustomLessonSort.values.firstWhere(
+      (CustomLessonSort sort) => sort.name == value,
+      orElse: () => CustomLessonSort.name,
+    );
+  }
+
+  Future<Map<String, Object?>> _readSettings() async {
+    if (!await file.exists()) {
+      return <String, Object?>{};
+    }
     try {
+      final Object? decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map<String, Object?>) {
+        return Map<String, Object?>.from(decoded);
+      }
+      throw const FormatException('Settings root is not an object.');
+    } on FormatException {
+      throw const PidException(
+        'PiD settings could not be read.',
+        'Fix or remove the settings file, then restart PiD.',
+      );
+    } catch (error) {
+      throw PidException('PiD settings could not be read.', error.toString());
+    }
+  }
+
+  Future<void> _updateSettings(
+    String key,
+    Object? value,
+    String failureMessage,
+  ) async {
+    try {
+      final Map<String, Object?> settings = await _readSettings();
+      settings[key] = value;
       await file.parent.create(recursive: true);
       final File temporary = File('${file.path}.tmp');
       final File backup = File('${file.path}.bak');
+      if (await temporary.exists()) {
+        await temporary.delete();
+      }
       await temporary.writeAsString(
-        const JsonEncoder.withIndent('  ')
-            .convert(<String, Object?>{'selectedChapter': canonical}),
+        const JsonEncoder.withIndent('  ').convert(settings),
         flush: true,
       );
       if (await backup.exists()) {
@@ -81,10 +140,10 @@ class FileSettingsRepository implements SettingsRepository {
         rethrow;
       }
     } catch (error) {
-      throw PidException(
-        'PiD could not save the selected chapter.',
-        error.toString(),
-      );
+      if (error is PidException) {
+        rethrow;
+      }
+      throw PidException(failureMessage, error.toString());
     }
   }
 

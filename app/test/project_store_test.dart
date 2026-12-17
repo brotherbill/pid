@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +15,35 @@ void main() {
   late Lesson lesson;
   late ProjectStore store;
   int id = 0;
+
+  Future<Project> addSavedSibling(Project definitive, String name) async {
+    final Directory directory = await Directory(
+      p.join(fixture.path, 'dev', name),
+    ).create();
+    await Directory(p.join(directory.path, 'src')).create();
+    await definitive.sourceFile.copy(p.join(directory.path, 'src', 'app.d'));
+    final String projectId = 'saved-${id++}';
+    final Project saved = Project(
+      id: projectId,
+      name: name,
+      originLessonId: definitive.originLessonId,
+      createdAt: DateTime.utc(2026, 1, 2, 3, 4, 5),
+      kind: ProjectKind.saved,
+      directory: directory,
+    );
+    await File(p.join(directory.path, ProjectStore.manifestFileName))
+        .writeAsString(
+          jsonEncode(<String, Object?>{
+            'schemaVersion': 1,
+            'id': saved.id,
+            'name': saved.name,
+            'originLessonId': saved.originLessonId,
+            'createdAt': saved.createdAt.toIso8601String(),
+            'kind': saved.kind.name,
+          }),
+        );
+    return saved;
+  }
 
   setUp(() async {
     fixture = await RepositoryFixture.create();
@@ -64,69 +94,12 @@ void main() {
     );
   });
 
-  test('save as creates an independent timestamped sibling', () async {
-    final Project definitive = await store.ensureDefinitiveSandbox(lesson);
-    await definitive.sourceFile.writeAsString(
-      'void main()\n{\n    writeln("saved");\n}\n',
-    );
-    await File(p.join(definitive.directory.path, 'generated.exe'))
-        .writeAsString('disposable');
-    await File(p.join(definitive.directory.path, 'generated.ilk'))
-        .writeAsString('disposable');
-
-    final Project saved = await store.saveAs(definitive, 'hello_world_2');
-
-    expect(saved.kind, ProjectKind.saved);
-    expect(saved.originLessonId, lesson.id);
-    expect(saved.name, 'hello_world_2');
-    expect(await saved.sourceFile.readAsString(), contains('writeln("saved")'));
-    expect(
-      await File(p.join(saved.directory.path, 'generated.exe')).exists(),
-      isFalse,
-    );
-    expect(
-      await File(p.join(saved.directory.path, 'generated.ilk')).exists(),
-      isFalse,
-    );
-    await saved.sourceFile.writeAsString('void main()\n{\n}\n');
-    expect(
-      await definitive.sourceFile.readAsString(),
-      contains('writeln("saved")'),
-    );
-  });
-
-  test('duplicate names are rejected without overwriting', () async {
-    final Project definitive = await store.ensureDefinitiveSandbox(lesson);
-    await store.saveAs(definitive, 'hello_world_2');
-    final File existing = File(
-      p.join(fixture.path, 'dev', 'hello_world_2', 'src', 'app.d'),
-    );
-    final String original = await existing.readAsString();
-
-    await expectLater(
-      store.saveAs(definitive, 'HELLO_WORLD_2'),
-      throwsA(isA<PidException>()),
-    );
-
-    expect(await existing.readAsString(), original);
-    final List<FileSystemEntity> allEntities = await Directory(fixture.path)
-        .list(recursive: true)
-        .toList();
-    expect(
-      allEntities.any(
-        (FileSystemEntity entity) =>
-            p.basename(entity.path).startsWith('.pid-tmp-'),
-      ),
-      isFalse,
-    );
-  });
-
   test(
     'saved siblings are discovered only for their originating lesson',
     () async {
       final Project definitive = await store.ensureDefinitiveSandbox(lesson);
-      final Project first = await store.saveAs(definitive, 'z_saved');
-      final Project second = await store.saveAs(definitive, 'a_saved');
+      final Project first = await addSavedSibling(definitive, 'z_saved');
+      final Project second = await addSavedSibling(definitive, 'a_saved');
       final Lesson other = await fixture.addLesson('c01_p002_a_other');
       await store.ensureDefinitiveSandbox(other);
 
@@ -148,17 +121,6 @@ void main() {
       );
     },
   );
-
-  test('invalid names fail without publishing a project', () async {
-    final Project definitive = await store.ensureDefinitiveSandbox(lesson);
-
-    await expectLater(
-      store.saveAs(definitive, '../escape'),
-      throwsA(isA<PidException>()),
-    );
-
-    expect(await Directory(p.join(fixture.path, 'dev')).list().length, 1);
-  });
 
   test('malformed sibling metadata is reported instead of ignored', () async {
     await store.ensureDefinitiveSandbox(lesson);

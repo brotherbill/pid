@@ -1,6 +1,6 @@
 import 'dart:io';
 
-enum ProjectKind { definitive, saved }
+enum ProjectKind { definitive, saved, custom }
 
 enum ProjectActivityState { inactive, active, unknown }
 
@@ -30,6 +30,7 @@ class Project {
     required this.name,
     required this.originLessonId,
     required this.createdAt,
+    this.lastOpenedAt,
     required this.kind,
     required this.directory,
   });
@@ -38,14 +39,38 @@ class Project {
   final String name;
   final String originLessonId;
   final DateTime createdAt;
+  final DateTime? lastOpenedAt;
   final ProjectKind kind;
   final Directory directory;
 
   File get sourceFile => File(
     '${directory.path}${Platform.pathSeparator}src${Platform.pathSeparator}app.d',
   );
-  String get kindLabel =>
-      kind == ProjectKind.definitive ? 'Definitive sandbox' : 'Saved sibling';
+  String get kindLabel => switch (kind) {
+    ProjectKind.definitive => 'Definitive sandbox',
+    ProjectKind.saved => 'Saved sibling',
+    ProjectKind.custom => 'Custom project',
+  };
+}
+
+class CustomLesson {
+  const CustomLesson({
+    required this.id,
+    required this.name,
+    required this.createdAt,
+    required this.lastOpenedAt,
+    required this.directory,
+    required this.projects,
+  });
+
+  final String id;
+  final String name;
+  final DateTime createdAt;
+  final DateTime? lastOpenedAt;
+  final Directory directory;
+  final List<Project> projects;
+
+  Project? get firstProject => projects.isEmpty ? null : projects.first;
 }
 
 class ToolStatus {

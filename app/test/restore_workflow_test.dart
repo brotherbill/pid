@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:pid/src/core/pid_exception.dart';
 import 'package:pid/src/lesson_repository.dart';
+import 'package:pid/src/custom_lesson_store.dart';
 import 'package:pid/src/models.dart';
 import 'package:pid/src/pid_controller.dart';
 import 'package:pid/src/project_activity_monitor.dart';
@@ -118,6 +120,7 @@ void main() {
         File(p.join(fixture.path, 'settings.json')),
       ),
       projects: selectedStore,
+      customLessons: CustomLessonStore(fixture.path),
       vsCode: vsCode,
     );
     controller.busy = false;
@@ -133,6 +136,34 @@ void main() {
     return controller;
   }
 
+  Future<Project> addSavedSibling(Project definitive) async {
+    final Directory directory = await Directory(
+      p.join(fixture.path, 'dev', 'hello_world_saved'),
+    ).create();
+    await Directory(p.join(directory.path, 'src')).create();
+    await definitive.sourceFile.copy(p.join(directory.path, 'src', 'app.d'));
+    final Project saved = Project(
+      id: 'saved-project',
+      name: 'hello_world_saved',
+      originLessonId: definitive.originLessonId,
+      createdAt: DateTime.utc(2026, 1, 2, 3, 4, 5),
+      kind: ProjectKind.saved,
+      directory: directory,
+    );
+    await File(p.join(directory.path, ProjectStore.manifestFileName))
+        .writeAsString(
+          jsonEncode(<String, Object?>{
+            'schemaVersion': 1,
+            'id': saved.id,
+            'name': saved.name,
+            'originLessonId': saved.originLessonId,
+            'createdAt': saved.createdAt.toIso8601String(),
+            'kind': saved.kind.name,
+          }),
+        );
+    return saved;
+  }
+
   setUp(() async {
     fixture = await RepositoryFixture.create();
     lesson = await fixture.addLesson('c01_p001_a_hello_world');
@@ -145,7 +176,7 @@ void main() {
     vsCode = RecordingVsCode();
     store = ProjectStore(fixture.path, activityMonitor: activity);
     definitive = await store.ensureDefinitiveSandbox(lesson);
-    sibling = await store.saveAs(definitive, 'hello_world_saved');
+    sibling = await addSavedSibling(definitive);
   });
 
   tearDown(() async {
@@ -417,7 +448,6 @@ void main() {
     expect(controller.isRestoringOriginal, isTrue);
     expect(controller.busy, isTrue);
     expect(controller.canLaunch, isFalse);
-    expect(controller.canSave, isFalse);
     expect(controller.canRestoreOriginal, isFalse);
     expect(
       controller.restoreProgress,

@@ -35,10 +35,6 @@ class ProjectStore {
 
   static const String manifestFileName = '.pid-project.json';
 
-  static final RegExp projectNamePattern = RegExp(
-    r'^[A-Za-z0-9][A-Za-z0-9_-]*$',
-  );
-
   final String repositoryRoot;
   final DateTime Function() _clock;
   final String Function() _idFactory;
@@ -222,6 +218,10 @@ class ProjectStore {
           p.basename(entity.path).startsWith('.pid-tmp-')) {
         continue;
       }
+      if (p.basename(entity.path) == 'custom' &&
+          !await File(p.join(entity.path, manifestFileName)).exists()) {
+        continue;
+      }
 
       try {
         final Project project = await _readProject(entity);
@@ -244,56 +244,6 @@ class ProjectStore {
       return left.name.toLowerCase().compareTo(right.name.toLowerCase());
     });
     return projects;
-  }
-
-  Future<Project> saveAs(Project source, String requestedName) async {
-    final String name = requestedName.trim();
-    if (!projectNamePattern.hasMatch(name)) {
-      throw const PidException(
-        'The project name is not valid.',
-        'Use letters, digits, underscores, or hyphens, and begin with a letter or digit.',
-      );
-    }
-
-    await devDirectory.create(recursive: true);
-    final Directory destination = Directory(p.join(devDirectory.path, name));
-    final List<FileSystemEntity> existing = await devDirectory
-        .list(followLinks: false)
-        .toList();
-    final bool duplicate = existing.any(
-      (FileSystemEntity entity) =>
-          entity is Directory &&
-          p.basename(entity.path).toLowerCase() == name.toLowerCase(),
-    );
-    if (duplicate) {
-      throw PidException(
-        'A project named "$name" already exists.',
-        'Choose a different project name. Existing projects are never overwritten.',
-      );
-    }
-
-    final Directory temporary = await _newTemporaryDirectory('saving-$name');
-
-    try {
-      await _copyDirectory(source.directory, temporary);
-      final Project project = Project(
-        id: _idFactory(),
-        name: name,
-        originLessonId: source.originLessonId,
-        createdAt: _clock().toUtc(),
-        kind: ProjectKind.saved,
-        directory: destination,
-      );
-      await _writeManifest(temporary, project);
-      await temporary.rename(destination.path);
-      return project;
-    } catch (error) {
-      await _deleteIfPresent(temporary);
-      if (error is PidException) {
-        rethrow;
-      }
-      throw PidException('The project could not be saved.', error.toString());
-    }
   }
 
   Future<Project> _readOrAttachDefinitive(

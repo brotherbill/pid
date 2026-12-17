@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:pid/src/lesson_repository.dart';
+import 'package:pid/src/custom_lesson_store.dart';
 import 'package:pid/src/models.dart';
 import 'package:pid/src/pid_controller.dart';
 import 'package:pid/src/project_store.dart';
@@ -21,6 +22,20 @@ class MemorySettingsRepository implements SettingsRepository {
   Future<void> saveSelectedChapter(String chapter) async {
     this.chapter = chapter;
   }
+
+  @override
+  Future<CustomLessonSort> loadCustomLessonSort() async =>
+      CustomLessonSort.name;
+
+  @override
+  Future<void> saveCustomLessonSort(CustomLessonSort sort) async {}
+
+  @override
+  Future<CustomLessonSort> loadCustomProjectSort() async =>
+      CustomLessonSort.name;
+
+  @override
+  Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
 }
 
 class ChapterNavigationController extends PidController {
@@ -29,6 +44,7 @@ class ChapterNavigationController extends PidController {
         lessons: LessonRepository(fixture.path),
         settings: MemorySettingsRepository(),
         projects: ProjectStore(fixture.path),
+        customLessons: CustomLessonStore(fixture.path),
         vsCode: VsCodeIntegration(),
       );
 
