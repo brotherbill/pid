@@ -1,0 +1,14 @@
+**c12_p31_integers_and_arithmetic_operations_overview**
+
+Integers use two's complement arithmetic, like a car odometer, and rollover is standard, without warning or exceptions thrown. If you want checked arithmetic, it is available in D.
+
+Generally, wraparound is rarely a problem in production as developers tend to be conservative in the size of integers. Don't paint yourself into a corner by using ubyte for maximum number of customers.  
+Do you really expect that you will never have 256 customers?
+
+Integer "literals" such as 999 are untyped, so can act as many different integer types such as uint and long.
+
+Unlike other languages such as Zig, there are no 3 bit integers in D.
+
+If you want to play this game, you need to write custom code to do "bit fiddling".
+
+Integers of various flavors tend to mix and match without developer intervention.

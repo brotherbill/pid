@@ -12,6 +12,9 @@
 // rendering and input handling
 class Win32Window {
  public:
+  static constexpr unsigned int kMinimumWindowWidth = 1280;
+  static constexpr unsigned int kMinimumWindowHeight = 720;
+
   struct Point {
     unsigned int x;
     unsigned int y;

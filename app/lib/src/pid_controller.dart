@@ -155,6 +155,15 @@ class PidController extends ChangeNotifier {
 
   Future<void> selectProject(Project project) async {
     busy = true;
+    try {
+      await navigateToProject(project);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> navigateToProject(Project project) async {
     selectedProject = project;
     selectedProjectActivity = ProjectActivityState.unknown;
     status = null;
@@ -162,8 +171,9 @@ class PidController extends ChangeNotifier {
     try {
       await _refreshSelectedProjectActivity();
     } finally {
-      busy = false;
-      notifyListeners();
+      if (selectedProject?.id == project.id) {
+        notifyListeners();
+      }
     }
   }
 
@@ -317,11 +327,18 @@ class PidController extends ChangeNotifier {
       return;
     }
     try {
-      selectedProjectActivity = await projects.inspectActivity(project);
+      final ProjectActivityState activity = await projects.inspectActivity(
+        project,
+      );
+      if (selectedProject?.id == project.id) {
+        selectedProjectActivity = activity;
+      }
     } catch (caught) {
-      selectedProjectActivity = ProjectActivityState.unknown;
-      error =
-          'Project activity could not be determined. Details: ${_errorDetail(caught)}';
+      if (selectedProject?.id == project.id) {
+        selectedProjectActivity = ProjectActivityState.unknown;
+        error =
+            'Project activity could not be determined. Details: ${_errorDetail(caught)}';
+      }
     }
   }
 

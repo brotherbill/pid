@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../core/pid_exception.dart';
 import '../models.dart';
@@ -18,16 +19,20 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final TextEditingController _chapterController = TextEditingController(
     text: widget.controller?.chapter ?? '01',
   );
   final TextEditingController _filterController = TextEditingController();
   final FocusNode _chapterFocusNode = FocusNode();
+  final ScrollController _lessonScrollController = ScrollController();
+  final ScrollController _projectScrollController = ScrollController();
+  bool _preserveListsDuringLaunch = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _chapterFocusNode.addListener(_handleChapterFocusChanged);
     widget.controller?.initialize().then((_) {
       if (mounted && widget.controller != null) {
@@ -39,12 +44,22 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller?.removeListener(_handleControllerChanged);
     _chapterFocusNode.removeListener(_handleChapterFocusChanged);
     _chapterFocusNode.dispose();
     _chapterController.dispose();
     _filterController.dispose();
+    _lessonScrollController.dispose();
+    _projectScrollController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      setState(() {});
+    }
   }
 
   void _handleControllerChanged() {
@@ -73,6 +88,21 @@ class _HomePageState extends State<HomePage> {
     }
     if (await controller.changeChapter(value)) {
       _chapterController.text = controller.chapter;
+    }
+  }
+
+  Future<void> _launchSelectedProject(PidController controller) async {
+    setState(() {
+      _preserveListsDuringLaunch = true;
+    });
+    try {
+      await controller.launchSelectedProject();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _preserveListsDuringLaunch = false;
+        });
+      }
     }
   }
 
@@ -185,21 +215,30 @@ class _HomePageState extends State<HomePage> {
                         ],
                       ),
                     )
-                  : controller.busy
+                  : controller.busy && !_preserveListsDuringLaunch
                   ? const Center(child: CircularProgressIndicator())
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Expanded(
-                          flex: 4,
-                          child: _LessonsPanel(controller: controller),
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          flex: 5,
-                          child: _ProjectsPanel(controller: controller),
-                        ),
-                      ],
+                  : IgnorePointer(
+                      ignoring: controller.busy,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Expanded(
+                            flex: 4,
+                            child: _LessonsPanel(
+                              controller: controller,
+                              scrollController: _lessonScrollController,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            flex: 5,
+                            child: _ProjectsPanel(
+                              controller: controller,
+                              scrollController: _projectScrollController,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
             ),
             const SizedBox(height: 16),
@@ -234,7 +273,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                     FilledButton.icon(
                       onPressed: controller.canLaunch
-                          ? controller.launchSelectedProject
+                          ? () => _launchSelectedProject(controller)
                           : null,
                       icon: const Icon(Icons.play_arrow),
                       label: const Text('Open in VS Code'),
@@ -314,14 +353,109 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _LessonsPanel extends StatelessWidget {
-  const _LessonsPanel({required this.controller});
+class _LessonsPanel extends StatefulWidget {
+  const _LessonsPanel({
+    required this.controller,
+    required this.scrollController,
+  });
 
   final PidController controller;
+  final ScrollController scrollController;
+
+  @override
+  State<_LessonsPanel> createState() => _LessonsPanelState();
+}
+
+class _LessonsPanelState extends State<_LessonsPanel> {
+  static const double _lessonTileExtent = 78;
+
+  final Map<String, GlobalKey> _lessonKeys = <String, GlobalKey>{};
+  bool _visibilityScheduled = false;
+
+  GlobalKey _keyFor(Lesson lesson) {
+    return _lessonKeys.putIfAbsent(lesson.id, GlobalKey.new);
+  }
+
+  void _scheduleSelectionVisibility() {
+    if (_visibilityScheduled || widget.controller.availableLessons.isEmpty) {
+      return;
+    }
+    _visibilityScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityScheduled = false;
+      if (mounted) {
+        _ensureSelectionVisible();
+      }
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _ensureSelectionVisible() {
+    final List<Lesson> lessons = widget.controller.filteredLessons;
+    final int selectedIndex = lessons.indexWhere(
+      (Lesson lesson) => lesson.id == widget.controller.selectedLesson?.id,
+    );
+    if (selectedIndex < 0 || !widget.scrollController.hasClients) {
+      return;
+    }
+
+    final int successorIndex = selectedIndex + 1 < lessons.length
+        ? selectedIndex + 1
+        : selectedIndex;
+    final BuildContext? selectedContext =
+        _lessonKeys[lessons[selectedIndex].id]?.currentContext;
+    final BuildContext? successorContext =
+        _lessonKeys[lessons[successorIndex].id]?.currentContext;
+    if (selectedContext == null || successorContext == null) {
+      final double target = (selectedIndex * _lessonTileExtent)
+          .clamp(
+            widget.scrollController.position.minScrollExtent,
+            widget.scrollController.position.maxScrollExtent,
+          )
+          .toDouble();
+      if ((widget.scrollController.offset - target).abs() > 0.5) {
+        widget.scrollController.jumpTo(target);
+        _scheduleSelectionVisibility();
+      }
+      return;
+    }
+
+    final RenderBox selectedBox =
+        selectedContext.findRenderObject()! as RenderBox;
+    final RenderBox successorBox =
+        successorContext.findRenderObject()! as RenderBox;
+    final RenderBox viewport =
+        widget.scrollController.position.context.storageContext
+                .findRenderObject()!
+            as RenderBox;
+    final Rect viewportRect =
+        viewport.localToGlobal(Offset.zero) & viewport.size;
+    final Rect selectedRect =
+        selectedBox.localToGlobal(Offset.zero) & selectedBox.size;
+    final Rect successorRect =
+        successorBox.localToGlobal(Offset.zero) & successorBox.size;
+
+    double delta = 0;
+    if (selectedRect.top < viewportRect.top) {
+      delta = selectedRect.top - viewportRect.top;
+    } else if (successorRect.bottom > viewportRect.bottom) {
+      delta = successorRect.bottom - viewportRect.bottom;
+    }
+    if (delta != 0) {
+      widget.scrollController.jumpTo(
+        (widget.scrollController.offset + delta).clamp(
+          widget.scrollController.position.minScrollExtent,
+          widget.scrollController.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final PidController controller = widget.controller;
     final List<Lesson> lessons = controller.filteredLessons;
+    _scheduleSelectionVisibility();
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -345,29 +479,48 @@ class _LessonsPanel extends StatelessWidget {
               )
             else
               Expanded(
-                child: ListView.separated(
+                child: ListView.builder(
+                  controller: widget.scrollController,
+                  itemExtent: _lessonTileExtent,
                   itemCount: lessons.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (BuildContext context, int index) {
                     final Lesson lesson = lessons[index];
+                    final int lessonIndex =
+                        controller.availableLessons.indexWhere(
+                          (Lesson availableLesson) =>
+                              availableLesson.id == lesson.id,
+                        ) +
+                        1;
                     final bool selected =
                         controller.selectedLesson?.id == lesson.id;
-                    return ListTile(
-                      selected: selected,
-                      selectedTileColor: Theme.of(context)
-                          .colorScheme
-                          .secondaryContainer,
-                      selectedColor: Theme.of(context)
-                          .colorScheme
-                          .onSecondaryContainer,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        key: _keyFor(lesson),
+                        selected: selected,
+                        selectedTileColor: Theme.of(context)
+                            .colorScheme
+                            .secondaryContainer,
+                        selectedColor: Theme.of(context)
+                            .colorScheme
+                            .onSecondaryContainer,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        leading: SizedBox(
+                          width: 48,
+                          child: Text(
+                            '$lessonIndex',
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(fontSize: 24),
+                          ),
+                        ),
+                        title: Text(lesson.displayName),
+                        subtitle: Text(
+                          'Page ${lesson.page} · project ${lesson.projectLetter}',
+                        ),
+                        onTap: () => controller.selectLesson(lesson),
                       ),
-                      title: Text(lesson.displayName),
-                      subtitle: Text(
-                        'Page ${lesson.page} · project ${lesson.projectLetter}',
-                      ),
-                      onTap: () => controller.selectLesson(lesson),
                     );
                   },
                 ),
@@ -379,13 +532,150 @@ class _LessonsPanel extends StatelessWidget {
   }
 }
 
-class _ProjectsPanel extends StatelessWidget {
-  const _ProjectsPanel({required this.controller});
+class _ProjectsPanel extends StatefulWidget {
+  const _ProjectsPanel({
+    required this.controller,
+    required this.scrollController,
+  });
 
   final PidController controller;
+  final ScrollController scrollController;
+
+  @override
+  State<_ProjectsPanel> createState() => _ProjectsPanelState();
+}
+
+class _ProjectsPanelState extends State<_ProjectsPanel> {
+  static const double _projectTileExtent = 78;
+
+  final FocusNode _focusNode = FocusNode();
+  final Map<String, GlobalKey> _projectKeys = <String, GlobalKey>{};
+  bool _visibilityScheduled = false;
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  GlobalKey _keyFor(Project project) {
+    return _projectKeys.putIfAbsent(project.id, GlobalKey.new);
+  }
+
+  void _scheduleSelectionVisibility() {
+    if (_visibilityScheduled || widget.controller.availableProjects.isEmpty) {
+      return;
+    }
+    _visibilityScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityScheduled = false;
+      if (mounted) {
+        _ensureSelectionVisible();
+      }
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _ensureSelectionVisible() {
+    final List<Project> projects = widget.controller.availableProjects;
+    final int selectedIndex = projects.indexWhere(
+      (Project project) => project.id == widget.controller.selectedProject?.id,
+    );
+    if (selectedIndex < 0 || !widget.scrollController.hasClients) {
+      return;
+    }
+
+    final int successorIndex = selectedIndex + 1 < projects.length
+        ? selectedIndex + 1
+        : selectedIndex;
+    final BuildContext? selectedContext =
+        _projectKeys[projects[selectedIndex].id]?.currentContext;
+    final BuildContext? successorContext =
+        _projectKeys[projects[successorIndex].id]?.currentContext;
+    if (selectedContext == null || successorContext == null) {
+      _jumpToEstimatedSelection(selectedIndex);
+      return;
+    }
+
+    final RenderBox selectedBox =
+        selectedContext.findRenderObject()! as RenderBox;
+    final RenderBox successorBox =
+        successorContext.findRenderObject()! as RenderBox;
+    final RenderBox viewport =
+        widget.scrollController.position.context.storageContext
+                .findRenderObject()!
+            as RenderBox;
+    final Rect viewportRect =
+        viewport.localToGlobal(Offset.zero) & viewport.size;
+    final Rect selectedRect =
+        selectedBox.localToGlobal(Offset.zero) & selectedBox.size;
+    final Rect successorRect =
+        successorBox.localToGlobal(Offset.zero) & successorBox.size;
+
+    double delta = 0;
+    if (selectedRect.top < viewportRect.top) {
+      delta = selectedRect.top - viewportRect.top;
+    } else if (successorRect.bottom > viewportRect.bottom) {
+      delta = successorRect.bottom - viewportRect.bottom;
+    }
+    if (delta != 0) {
+      widget.scrollController.jumpTo(
+        (widget.scrollController.offset + delta).clamp(
+          widget.scrollController.position.minScrollExtent,
+          widget.scrollController.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  void _jumpToEstimatedSelection(int selectedIndex) {
+    final double target = (selectedIndex * _projectTileExtent)
+        .clamp(
+          widget.scrollController.position.minScrollExtent,
+          widget.scrollController.position.maxScrollExtent,
+        )
+        .toDouble();
+    if ((widget.scrollController.offset - target).abs() > 0.5) {
+      widget.scrollController.jumpTo(target);
+      _scheduleSelectionVisibility();
+    }
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final List<Project> projects = widget.controller.availableProjects;
+    if (projects.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    final int selectedIndex = projects.indexWhere(
+      (Project project) => project.id == widget.controller.selectedProject?.id,
+    );
+    int targetIndex;
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      targetIndex = (selectedIndex + 1).clamp(0, projects.length - 1).toInt();
+    } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      targetIndex = (selectedIndex - 1).clamp(0, projects.length - 1).toInt();
+    } else if (event.logicalKey == LogicalKeyboardKey.home) {
+      targetIndex = 0;
+    } else if (event.logicalKey == LogicalKeyboardKey.end) {
+      targetIndex = projects.length - 1;
+    } else {
+      return KeyEventResult.ignored;
+    }
+
+    if (selectedIndex != targetIndex) {
+      widget.controller.navigateToProject(projects[targetIndex]);
+    }
+    return KeyEventResult.handled;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final PidController controller = widget.controller;
+    _scheduleSelectionVisibility();
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -407,30 +697,57 @@ class _ProjectsPanel extends StatelessWidget {
               )
             else
               Expanded(
-                child: ListView.separated(
-                  itemCount: controller.availableProjects.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (BuildContext context, int index) {
-                    final Project project = controller.availableProjects[index];
-                    final bool selected =
-                        controller.selectedProject?.id == project.id;
-                    return ListTile(
-                      selected: selected,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      leading: Icon(
-                        project.kind == ProjectKind.definitive
-                            ? Icons.inventory_2
-                            : Icons.content_copy,
-                      ),
-                      title: Text(project.name),
-                      subtitle: Text(
-                        '${project.kindLabel} · ${project.createdAt.toLocal().toIso8601String()}',
-                      ),
-                      onTap: () => controller.selectProject(project),
-                    );
-                  },
+                child: Focus(
+                  focusNode: _focusNode,
+                  onKeyEvent: _handleKeyEvent,
+                  child: ListView.builder(
+                    controller: widget.scrollController,
+                    itemExtent: _projectTileExtent,
+                    itemCount: controller.availableProjects.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final Project project =
+                          controller.availableProjects[index];
+                      final bool selected =
+                          controller.selectedProject?.id == project.id;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: ListTile(
+                          key: _keyFor(project),
+                          selected: selected,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          leading: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              SizedBox(
+                                width: 48,
+                                child: Text(
+                                  '${index + 1}',
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(fontSize: 24),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                project.kind == ProjectKind.definitive
+                                    ? Icons.inventory_2
+                                    : Icons.content_copy,
+                              ),
+                            ],
+                          ),
+                          title: Text(project.name),
+                          subtitle: Text(
+                            '${project.kindLabel} · ${project.createdAt.toLocal().toIso8601String()}',
+                          ),
+                          onTap: () {
+                            _focusNode.requestFocus();
+                            controller.selectProject(project);
+                          },
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
           ],

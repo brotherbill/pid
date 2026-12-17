@@ -130,6 +130,114 @@ void main() {
     expect(second.selectedTileColor, isNotNull);
   });
 
+  testWidgets('lesson indices are origin-1 sequential and item-aligned', (
+    WidgetTester tester,
+  ) async {
+    controller.chapter = '02';
+    controller.availableLessons = controller.lessons.discoverLessons('02');
+    controller.selectedLesson = controller.availableLessons.first;
+    await pumpPage(tester);
+
+    for (final (int itemIndex, String title) in <(int, String)>[
+      (1, 'writeln'),
+      (2, 'write and writeln'),
+    ]) {
+      final Finder lesson = find.widgetWithText(ListTile, title);
+      final Finder index = find.descendant(
+        of: lesson,
+        matching: find.text('$itemIndex'),
+      );
+
+      expect(index, findsOneWidget);
+      final Text indexText = tester.widget<Text>(index);
+      expect(indexText.textAlign, TextAlign.right);
+      expect(indexText.style?.fontSize, 24);
+      final ListTile tile = tester.widget<ListTile>(lesson);
+      final SizedBox leading = tile.leading! as SizedBox;
+      expect(leading.width, 48);
+      expect(
+        tester.getRect(index).right,
+        lessThan(
+          tester
+              .getRect(find.descendant(of: lesson, matching: find.text(title)))
+              .left,
+        ),
+      );
+      expect(
+        tester.getCenter(index).dy,
+        moreOrLessEquals(tester.getCenter(lesson).dy, epsilon: 8),
+      );
+    }
+  });
+
+  testWidgets('filtering preserves permanent lesson indices and selection', (
+    WidgetTester tester,
+  ) async {
+    controller.chapter = '02';
+    controller.availableLessons = controller.lessons.discoverLessons('02');
+    controller.selectedLesson = controller.availableLessons.first;
+    await pumpPage(tester);
+
+    await tester.enterText(find.byType(TextField).at(1), 'write and');
+    await tester.pump();
+
+    final Finder filteredLesson = find.widgetWithText(
+      ListTile,
+      'write and writeln',
+    );
+    expect(find.widgetWithText(ListTile, 'writeln'), findsNothing);
+    expect(
+      find.descendant(of: filteredLesson, matching: find.text('2')),
+      findsOneWidget,
+    );
+
+    await tester.tap(filteredLesson);
+    await tester.pump();
+
+    final ListTile selected = tester.widget<ListTile>(filteredLesson);
+    expect(selected.selected, isTrue);
+    expect(controller.selectedLesson?.id, 'c02_p005_b_write_and_writeln');
+  });
+
+  testWidgets('three-digit lesson indices fit without clipping', (
+    WidgetTester tester,
+  ) async {
+    controller.chapter = '04';
+    controller.availableLessons = List<Lesson>.generate(
+      100,
+      (int index) => Lesson(
+        id: 'c04_p${(index + 1).toString().padLeft(3, '0')}_a_lesson_${index + 1}',
+        chapter: '04',
+        page: index + 1,
+        projectLetter: 'a',
+        title: 'lesson_${index + 1}',
+        directory: controller.availableLessons.single.directory,
+      ),
+    );
+    controller.selectedLesson = controller.availableLessons.first;
+    await pumpPage(tester);
+
+    final ScrollableState scrollable = tester.state<ScrollableState>(
+      find.ancestor(
+        of: find.widgetWithText(ListTile, 'lesson 1'),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+    await tester.pump();
+
+    final Finder index = find.text('100');
+    expect(index, findsOneWidget);
+    final Text indexText = tester.widget<Text>(index);
+    expect(indexText.style?.fontSize, 24);
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: indexText.data, style: indexText.style),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: 48);
+    expect(painter.width, lessThanOrEqualTo(48));
+    expect(painter.didExceedMaxLines, isFalse);
+  });
+
   testWidgets('Chapter 02 loads when the chapter field loses focus', (
     WidgetTester tester,
   ) async {
