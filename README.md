@@ -12,8 +12,8 @@ and opens the selected copy in VS Code with D compiler and debug configuration.
 - `chapter/cNN/` - a chapter container such as `chapter/c01/` or
   `chapter/c02/`.
 - `chapter/c01/c01_p001_a_hello_world/` - the canonical Hello World lesson.
-- `dev/` - definitive learner sandboxes and independently saved sibling
-  projects. Its learner contents are ignored by Git.
+- `dev/` - definitive learner sandboxes and named variants. Its learner
+  contents are ignored by Git.
 - `README.md` - build, run, debugging, and troubleshooting instructions.
 
 A chapter container is named `cCC`, where `CC` is the two-digit chapter number.
@@ -122,7 +122,7 @@ repository root.
    letter, beginning with `a`.
 3. Optionally filter lessons. Spaces and underscores are equivalent word
    boundaries, so `hello_world` and `hello world` both find Hello World.
-4. Choose the definitive sandbox or a previously saved sibling.
+4. Choose the Original variant or one of the lesson's named variants.
 5. Click **Open in VS Code**. PiD regenerates the project's `.vscode` files,
    opens a new VS Code window, opens the folder, and navigates to `src\app.d`.
 
@@ -130,25 +130,22 @@ An absent or empty chapter is valid. PiD displays a selectable message such as
 `No lessons in Chapter 90.` instead of crashing. The list is filesystem-backed
 and supports more than 60 lessons without a catalog.
 
-## Sandboxes and saved siblings
+## Original projects and named variants
 
 Selecting a lesson for the first time copies all authoritative lesson files
-to `dev\<lesson-directory-name>`. This is that lesson's single definitive
-sandbox. Later selections reopen the existing directory and never silently
+to `dev\<lesson-directory-name>`. This is that lesson's protected Original
+variant. Later selections reopen the existing directory and never silently
 reset it, so learner edits survive. Files in `chapter/` remain read-only from
 PiD's perspective.
 
-**Save Project As...** copies the currently selected project to a separate
-top-level directory under `dev/`. For example, `hello_world_2` is an
-independent sibling associated with the same originating lesson. PiD creates
-the new identity and UTC creation timestamp in `.pid-project.json`, preserves
-the copied D source/documentation/resources, and leaves the definitive
-sandbox unchanged. Existing names are compared case-insensitively and are
-never overwritten. Publication is a same-volume directory rename only after
-copying succeeds, and temporary directories are removed after failure.
+**New Variant** copies the currently selected variant and keeps the copy under
+the same logical lesson. Each variant has a stable identity and a
+Developer-supplied display name. Duplicate names are rejected within a
+lesson; the same name can be used beneath different lessons. Original cannot
+be renamed or deleted, while named variants can be renamed or deleted without
+affecting siblings.
 
-Saved siblings appear in the project list for their originating lesson and
-can be opened independently.
+All variants appear in the lesson's right pane and can be opened independently.
 
 ## Restore Original and open
 
@@ -179,7 +176,7 @@ rollback itself cannot be proven, PiD reports the recovery location and does
 not claim the sandbox is unchanged.
 
 Successful restoration replaces authoritative lesson paths in the definitive
-sandbox, preserves unrelated learner-created files, leaves saved siblings
+sandbox, preserves unrelated learner-created files, leaves named variants
 untouched, and opens the restored definitive project in a new VS Code window.
 Cancel performs no filesystem changes, and no VS Code or debugger process is
 terminated.
@@ -255,8 +252,8 @@ flutter analyze
 
 The focused tests cover chapter discovery/persistence, absent and empty
 chapters, 70-lesson discovery, filtering and ordering, first sandbox creation,
-preservation of an existing sandbox, Save Project As, duplicate rejection,
-sibling discovery, generated configuration, filesystem/process failure
+preservation of an existing sandbox, named variant cloning/rename/delete,
+duplicate rejection, variant discovery, generated configuration, filesystem/process failure
 handling, and atomic original restoration with activity-state protection.
 
 ## Troubleshooting

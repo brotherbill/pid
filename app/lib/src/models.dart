@@ -33,6 +33,7 @@ class Project {
     this.lastOpenedAt,
     required this.kind,
     required this.directory,
+    this.isOriginal = false,
   });
 
   final String id;
@@ -42,7 +43,10 @@ class Project {
   final DateTime? lastOpenedAt;
   final ProjectKind kind;
   final Directory directory;
+  final bool isOriginal;
 
+  String get stableId => id;
+  String get displayName => name;
   File get sourceFile => File(
     '${directory.path}${Platform.pathSeparator}src${Platform.pathSeparator}app.d',
   );

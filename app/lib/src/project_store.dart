@@ -42,6 +42,8 @@ class ProjectStore {
   final RestoreFaultInjector _restoreFaultInjector;
 
   Directory get devDirectory => Directory(p.join(repositoryRoot, 'dev'));
+  Directory get variantsDirectory =>
+      Directory(p.join(devDirectory.path, '.pid-variants'));
 
   static String _newId() {
     final Random random = Random.secure();
@@ -73,6 +75,7 @@ class ProjectStore {
         createdAt: _clock().toUtc(),
         kind: ProjectKind.definitive,
         directory: destination,
+        isOriginal: true,
       );
       await _writeManifest(temporary, project);
       await temporary.rename(destination.path);
@@ -148,6 +151,7 @@ class ProjectStore {
         createdAt: original.createdAt,
         kind: ProjectKind.definitive,
         directory: stage,
+        isOriginal: true,
       );
       await _writeManifest(stage, stagedProject);
       await _validateAuthoritativeCopy(lesson.directory, stage);
@@ -192,6 +196,7 @@ class ProjectStore {
         createdAt: original.createdAt,
         kind: ProjectKind.definitive,
         directory: destination,
+        isOriginal: true,
       );
       await _deleteBackupAfterSuccess(backup);
       return restored;
@@ -215,11 +220,18 @@ class ProjectStore {
     final List<Project> projects = <Project>[];
     for (final FileSystemEntity entity
         in await devDirectory.list(followLinks: false).toList()) {
-      if (entity is! Directory ||
-          p.basename(entity.path).startsWith('.pid-tmp-')) {
+      final String basename = p.basename(entity.path);
+      if (entity is! Directory) {
         continue;
       }
-      if (p.basename(entity.path) == 'custom' &&
+      if (basename == p.basename(variantsDirectory.path)) {
+        projects.addAll(await _discoverVariantProjects(entity, lesson.id));
+        continue;
+      }
+      if (basename.startsWith('.pid-')) {
+        continue;
+      }
+      if (basename == 'custom' &&
           !await File(p.join(entity.path, manifestFileName)).exists()) {
         continue;
       }
@@ -230,7 +242,7 @@ class ProjectStore {
           projects.add(project);
         }
       } on PidException {
-        if (p.basename(entity.path) == lesson.id) {
+        if (basename == lesson.id) {
           projects.add(await _readOrAttachDefinitive(entity, lesson));
           continue;
         }
@@ -247,6 +259,116 @@ class ProjectStore {
     return projects;
   }
 
+  Future<Project> cloneProject(
+    Project selected,
+    String requestedName, {
+    Future<void> Function(Project project)? prepareProject,
+  }) async {
+    final String name = _validateProjectName(requestedName);
+    final Project source = await _findProject(selected);
+    await _ensureProjectNameAvailable(source.originLessonId, name);
+
+    final String id = _idFactory();
+    _validateProjectId(id);
+    final Directory parent = Directory(
+      p.join(variantsDirectory.path, source.originLessonId),
+    );
+    await _ensureStoragePathLinkFree(parent);
+    await parent.create(recursive: true);
+    await _ensureStoragePathLinkFree(parent);
+    final Directory destination = Directory(p.join(parent.path, id));
+    if (await destination.exists()) {
+      throw PidException('A project with this identifier already exists.', id);
+    }
+    final Directory temporary = await _newTemporaryDirectory(
+      'creating-variant-${source.originLessonId}',
+    );
+
+    try {
+      await _copyDirectory(source.directory, temporary);
+      final Project staged = Project(
+        id: id,
+        name: name,
+        originLessonId: source.originLessonId,
+        createdAt: _clock().toUtc(),
+        kind: ProjectKind.saved,
+        directory: temporary,
+        isOriginal: false,
+      );
+      await _writeManifest(temporary, staged);
+      if (prepareProject != null) {
+        await prepareProject(staged);
+        await _writeManifest(temporary, staged);
+      }
+      await temporary.rename(destination.path);
+      return Project(
+        id: id,
+        name: name,
+        originLessonId: source.originLessonId,
+        createdAt: staged.createdAt,
+        kind: ProjectKind.saved,
+        directory: destination,
+        isOriginal: false,
+      );
+    } catch (error) {
+      await _deleteIfPresent(temporary);
+      if (error is PidException) {
+        rethrow;
+      }
+      throw PidException(
+        'The project variant could not be created.',
+        error.toString(),
+      );
+    }
+  }
+
+  Future<Project> createVariant(
+    Project selected,
+    String requestedName, {
+    Future<void> Function(Project project)? prepareProject,
+  }) => cloneProject(selected, requestedName, prepareProject: prepareProject);
+
+  Future<Project> renameProject(Project selected, String requestedName) async {
+    final String name = _validateProjectName(requestedName);
+    final Project project = await _findProject(selected);
+    if (project.isOriginal) {
+      throw const PidException(
+        'The Original project cannot be renamed.',
+        'Create a named variant to use a different name.',
+      );
+    }
+    await _ensureProjectNameAvailable(
+      project.originLessonId,
+      name,
+      excludingProjectId: project.id,
+    );
+    final Project renamed = Project(
+      id: project.id,
+      name: name,
+      originLessonId: project.originLessonId,
+      createdAt: project.createdAt,
+      lastOpenedAt: project.lastOpenedAt,
+      kind: project.kind,
+      directory: project.directory,
+      isOriginal: false,
+    );
+    await _writeManifestAtomically(project.directory, renamed);
+    return renamed;
+  }
+
+  Future<void> deleteProject(Project selected) async {
+    final Project project = await _findProject(selected);
+    if (project.isOriginal) {
+      throw const PidException(
+        'The Original project cannot be deleted.',
+        'Create and delete named variants instead.',
+      );
+    }
+    final Directory directory = project.directory;
+    await _ensurePathContainedAndLinkFree(directory);
+    await directory.delete(recursive: true);
+  }
+
   Future<Project> _readOrAttachDefinitive(
     Directory directory,
     Lesson lesson,
@@ -260,6 +382,7 @@ class ProjectStore {
         createdAt: (await directory.stat()).changed.toUtc(),
         kind: ProjectKind.definitive,
         directory: directory,
+        isOriginal: true,
       );
       await _writeManifest(directory, project);
       return project;
@@ -300,6 +423,7 @@ class ProjectStore {
         createdAt: DateTime.parse(decoded['createdAt'] as String),
         kind: kind,
         directory: directory,
+        isOriginal: kind == ProjectKind.definitive,
       );
     } catch (error) {
       throw PidException(
@@ -319,16 +443,252 @@ class ProjectStore {
         'originLessonId': project.originLessonId,
         'createdAt': project.createdAt.toIso8601String(),
         'kind': project.kind.name,
+        'isOriginal': project.isOriginal,
       }),
       flush: true,
     );
+  }
+
+  Future<List<Project>> _discoverVariantProjects(
+    Directory root,
+    String lessonId,
+  ) async {
+    final List<Project> projects = <Project>[];
+    final Directory lessonDirectory = Directory(p.join(root.path, lessonId));
+    if (!await lessonDirectory.exists()) {
+      return projects;
+    }
+    await for (final FileSystemEntity entity in lessonDirectory.list(
+      followLinks: false,
+    )) {
+      if (entity is! Directory) {
+        continue;
+      }
+      final Project project = await _readProject(entity);
+      if (project.originLessonId != lessonId ||
+          project.isOriginal ||
+          p.basename(entity.path) != project.id) {
+        throw PidException(
+          'The project variant has invalid project metadata.',
+          entity.path,
+        );
+      }
+      projects.add(project);
+    }
+    return projects;
+  }
+
+  Future<Project> _findProject(Project selected) async {
+    if (!await devDirectory.exists()) {
+      throw const PidException(
+        'The selected project was not found.',
+        'Refresh the project list and try again.',
+      );
+    }
+    final List<Project> candidates = <Project>[];
+    for (final FileSystemEntity entity
+        in await devDirectory.list(followLinks: false).toList()) {
+      if (entity is! Directory) {
+        continue;
+      }
+      final String basename = p.basename(entity.path);
+      if (basename == p.basename(variantsDirectory.path)) {
+        final Directory parent = Directory(
+          p.join(entity.path, selected.originLessonId),
+        );
+        if (await parent.exists()) {
+          for (final FileSystemEntity variant
+              in await parent.list(followLinks: false).toList()) {
+            if (variant is Directory) {
+              candidates.add(await _readProject(variant));
+            }
+          }
+        }
+        continue;
+      }
+      if (basename.startsWith('.pid-') ||
+          (basename == 'custom' &&
+              !await File(p.join(entity.path, manifestFileName)).exists())) {
+        continue;
+      }
+      try {
+        candidates.add(await _readProject(entity));
+      } on PidException {
+        continue;
+      }
+    }
+    return candidates.singleWhere(
+      (Project candidate) =>
+          candidate.id == selected.id &&
+          candidate.originLessonId == selected.originLessonId &&
+          _samePath(candidate.directory.path, selected.directory.path),
+      orElse: () => throw const PidException(
+        'The selected project was not found.',
+        'Refresh the project list and try again.',
+      ),
+    );
+  }
+
+  Future<void> _ensureProjectNameAvailable(
+    String lessonId,
+    String name, {
+    String? excludingProjectId,
+  }) async {
+    final List<Project> projects = <Project>[];
+    if (!await devDirectory.exists()) {
+      return;
+    }
+    for (final FileSystemEntity entity
+        in await devDirectory.list(followLinks: false).toList()) {
+      if (entity is! Directory) {
+        continue;
+      }
+      if (p.basename(entity.path) == p.basename(variantsDirectory.path)) {
+        projects.addAll(await _discoverVariantProjects(entity, lessonId));
+        continue;
+      }
+      if (p.basename(entity.path).startsWith('.pid-')) {
+        continue;
+      }
+      try {
+        final Project project = await _readProject(entity);
+        if (project.originLessonId == lessonId) {
+          projects.add(project);
+        }
+      } on PidException {
+        if (p.basename(entity.path) != lessonId) {
+          continue;
+        }
+        rethrow;
+      }
+    }
+    if (projects.any(
+      (Project project) =>
+          project.id != excludingProjectId &&
+          (project.isOriginal
+                  ? 'original'.toLowerCase()
+                  : project.name.toLowerCase()) ==
+              name.toLowerCase(),
+    )) {
+      throw PidException(
+        'A project named "$name" already exists in this lesson.',
+        'Choose a different project name.',
+      );
+    }
+  }
+
+  Future<void> _writeManifestAtomically(
+    Directory directory,
+    Project project,
+  ) async {
+    final File manifest = File(p.join(directory.path, manifestFileName));
+    final File temporary = File(
+      p.join(directory.path, '.$manifestFileName.${_newId()}.tmp'),
+    );
+    try {
+      await temporary.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+          'schemaVersion': 1,
+          'id': project.id,
+          'name': project.name,
+          'originLessonId': project.originLessonId,
+          'createdAt': project.createdAt.toIso8601String(),
+          'lastOpenedAt': project.lastOpenedAt?.toIso8601String(),
+          'kind': project.kind.name,
+          'isOriginal': project.isOriginal,
+        }),
+        flush: true,
+      );
+      await temporary.rename(manifest.path);
+    } catch (_) {
+      if (await temporary.exists()) {
+        await temporary.delete();
+      }
+      rethrow;
+    }
+  }
+
+  String _validateProjectName(String requested) {
+    final String name = requested.trim();
+    if (name.length > 80 ||
+        name.isEmpty ||
+        !RegExp(r'^[A-Za-z][A-Za-z0-9 _-]*[A-Za-z0-9]$|^[A-Za-z]$')
+            .hasMatch(name)) {
+      throw PidException(
+        'The project name is not valid.',
+        'Use 1-80 characters, beginning with a letter and ending with a letter or digit.',
+      );
+    }
+    return name;
+  }
+
+  void _validateProjectId(String id) {
+    if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*$').hasMatch(id) ||
+        id.length > 100) {
+      throw PidException('The project identifier is not valid.', id);
+    }
+  }
+
+  Future<void> _ensurePathContainedAndLinkFree(Directory candidate) async {
+    final String expectedRoot = p.normalize(p.absolute(devDirectory.path));
+    final String resolved = p.normalize(p.absolute(candidate.path));
+    if (resolved != expectedRoot && !p.isWithin(expectedRoot, resolved)) {
+      throw PidException(
+        'The project path is not inside dev storage.',
+        candidate.path,
+      );
+    }
+    for (final FileSystemEntity entity
+        in await candidate.list(recursive: true, followLinks: false).toList()) {
+      if (entity is Link) {
+        throw PidException(
+          'The project contains a filesystem link.',
+          entity.path,
+        );
+      }
+    }
+  }
+
+  Future<void> _ensureStoragePathLinkFree(Directory candidate) async {
+    final String root = p.normalize(p.absolute(devDirectory.path));
+    final String path = p.normalize(p.absolute(candidate.path));
+    if (!p.isWithin(root, path)) {
+      throw PidException(
+        'The project path is not inside dev storage.',
+        candidate.path,
+      );
+    }
+    final String relative = p.relative(path, from: root);
+    Directory current = devDirectory;
+    for (final String part in p.split(relative)) {
+      current = Directory(p.join(current.path, part));
+      final FileSystemEntityType type = await FileSystemEntity.type(
+        current.path,
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.link) {
+        throw PidException(
+          'The project storage path contains a filesystem link.',
+          current.path,
+        );
+      }
+      if (type == FileSystemEntityType.notFound) {
+        return;
+      }
+    }
+  }
+
+  bool _samePath(String left, String right) {
+    final String a = p.normalize(p.absolute(left));
+    final String b = p.normalize(p.absolute(right));
+    return Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
   }
 
   Future<Directory> _newTemporaryDirectory(String label) async {
     await devDirectory.create(recursive: true);
     final String safeLabel = label.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
     return Directory(
-      p.join(devDirectory.path, '.pid-tmp-$safeLabel-${_idFactory()}'),
+      p.join(devDirectory.path, '.pid-tmp-$safeLabel-${_newId()}'),
     ).create();
   }
 
@@ -456,6 +816,8 @@ class ProjectStore {
         normalized.startsWith('.vscode/') ||
         normalized == 'build' ||
         normalized.startsWith('build/') ||
+        normalized == 'obj' ||
+        normalized.startsWith('obj/') ||
         fileName.endsWith('.exe') ||
         fileName.endsWith('.obj') ||
         fileName.endsWith('.o') ||

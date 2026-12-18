@@ -45,6 +45,7 @@ class _Settings implements SettingsRepository {
 
 class _VsCode extends VsCodeIntegration {
   int launches = 0;
+  final List<String> launchedProjectIds = <String>[];
 
   @override
   Future<ToolStatus> inspectTools() async => const ToolStatus(
@@ -57,6 +58,7 @@ class _VsCode extends VsCodeIntegration {
   @override
   Future<void> launch(Project project, {ToolStatus? tools}) async {
     launches++;
+    launchedProjectIds.add(project.id);
   }
 }
 
@@ -111,47 +113,145 @@ void main() {
     await fixture.dispose();
   });
 
+  test('creates, discovers, launches, and deletes custom work', () async {
+    await controller.createCustomLesson('My Lesson', 'Original');
+    expect(controller.selectedCustomLesson?.name, 'My Lesson');
+    expect(controller.selectedCustomProject?.name, 'Original');
+    expect(
+      await File(
+        p.join(
+          controller.selectedCustomProject!.directory.path,
+          '.vscode',
+          'tasks.json',
+        ),
+      ).exists(),
+      isTrue,
+    );
+
+    expect(
+      await File(
+        p.join(
+          controller.selectedCustomProject!.directory.path,
+          '.vscode',
+          'launch.json',
+        ),
+      ).exists(),
+      isTrue,
+    );
+
+    final Project selected = controller.selectedCustomProject!;
+    await controller.launchSelectedProject();
+    expect((controller.vsCode as _VsCode).launches, 1);
+    expect(
+      (await controller.customLessons.discoverLessons()).single.lastOpenedAt,
+      now,
+    );
+
+    expect(await Directory(selected.directory.path).exists(), isTrue);
+    await controller.deleteCustomLesson();
+    expect(await controller.customLessons.discoverLessons(), isEmpty);
+  });
+
   test(
-    'creates, saves, discovers, launches, and deletes custom work',
+    'custom variant copies selected project and preserves original',
     () async {
-      await controller.createCustomLesson('My Lesson', 'Original');
-      expect(controller.selectedCustomLesson?.name, 'My Lesson');
-      expect(controller.selectedCustomProject?.name, 'Original');
-      expect(
-        await File(
-          p.join(
-            controller.selectedCustomProject!.directory.path,
-            '.vscode',
-            'tasks.json',
-          ),
-        ).exists(),
-        isTrue,
-      );
-      expect(
-        await File(
-          p.join(
-            controller.selectedCustomProject!.directory.path,
-            '.vscode',
-            'launch.json',
-          ),
-        ).exists(),
-        isTrue,
-      );
+      await controller.createCustomLesson('Variants', 'Original');
+      final Project original = controller.selectedCustomProject!;
 
-      final Project selected = controller.selectedCustomProject!;
-      await controller.launchSelectedProject();
-      expect((controller.vsCode as _VsCode).launches, 1);
-      expect(
-        (await controller.customLessons.discoverLessons()).single.lastOpenedAt,
-        now,
-      );
+      await controller.createVariant('Experiment');
+      final Project experiment = controller.selectedCustomProject!;
+      expect(experiment.name, 'Experiment');
+      expect(experiment.isOriginal, isFalse);
+      expect(original.isOriginal, isTrue);
 
-      await controller.deleteCustomProject();
-      expect(await Directory(selected.directory.path).exists(), isFalse);
-      await controller.deleteCustomLesson();
-      expect(await controller.customLessons.discoverLessons(), isEmpty);
+      await experiment.sourceFile.writeAsString('experiment edit\n');
+      await controller.createVariant('Experiment 2');
+      expect(
+        await controller.selectedCustomProject!.sourceFile.readAsString(),
+        'experiment edit\n',
+      );
+      expect(await original.sourceFile.readAsString(), contains('Hello World'));
     },
   );
+
+  test('canned lesson creates and opens selected named variant', () async {
+    final Lesson lesson = await fixture.addLesson('c01_p001_a_hello_world');
+    controller.changeTab(LessonTab.pidLessons);
+    await controller.selectLesson(lesson);
+    final Project original = controller.selectedProject!;
+    await controller.createVariant('Experiment');
+    final Project variant = controller.selectedProject!;
+
+    expect(variant.name, 'Experiment');
+    expect(variant.isOriginal, isFalse);
+    expect(original.isOriginal, isTrue);
+
+    await controller.launchSelectedProject();
+    expect((controller.vsCode as _VsCode).launchedProjectIds, <String>[
+      variant.id,
+    ]);
+  });
+
+  test('custom variant rename delete and original protection', () async {
+    await controller.createCustomLesson('Variants', 'Original');
+    final Project original = controller.selectedCustomProject!;
+    await controller.createVariant('One');
+    final Project one = controller.selectedCustomProject!;
+
+    await controller.renameVariant('Renamed');
+    expect(controller.selectedCustomProject?.id, one.id);
+    expect(controller.selectedCustomProject?.name, 'Renamed');
+
+    await controller.deleteVariant();
+    expect(controller.availableCustomProjects, hasLength(1));
+    expect(controller.selectedCustomProject?.id, original.id);
+
+    controller.selectCustomProject(original);
+    await controller.renameVariant('Not Allowed');
+    await controller.deleteVariant();
+    expect(controller.error, isNotNull);
+    expect(controller.availableCustomProjects, hasLength(1));
+  });
+
+  test('selected custom variant determines exact VS Code target', () async {
+    await controller.createCustomLesson('Variants', 'Original');
+    await controller.createVariant('Variant');
+    final Project selected = controller.selectedCustomProject!;
+
+    await controller.launchSelectedProject();
+
+    expect((controller.vsCode as _VsCode).launchedProjectIds, <String>[
+      selected.id,
+    ]);
+  });
+
+  test('controller restores custom variants on restart', () async {
+    await controller.createCustomLesson('Variants', 'Original');
+    await controller.createVariant('Persistent');
+    final Project persisted = controller.selectedCustomProject!;
+    final PidController restarted = PidController(
+      lessons: LessonRepository(fixture.path),
+      settings: settings,
+      projects: ProjectStore(fixture.path, activityMonitor: _Activity()),
+      customLessons: controller.customLessons,
+      vsCode: _VsCode(),
+    );
+    await restarted.initialize();
+    restarted.changeTab(LessonTab.myLessons);
+    restarted.selectedCustomLesson = restarted.availableCustomLessons.single;
+    await restarted.selectCustomLesson(restarted.selectedCustomLesson!);
+
+    expect(
+      restarted.availableCustomProjects.map((Project project) => project.name),
+      contains('Persistent'),
+    );
+    expect(
+      restarted.availableCustomProjects
+          .singleWhere((Project project) => project.id == persisted.id)
+          .name,
+      'Persistent',
+    );
+  });
 
   test('custom lesson and project sorts persist independently', () async {
     await controller.createCustomLesson('Zulu', 'Beta');
@@ -217,6 +317,8 @@ void main() {
   testWidgets('My Lessons exposes two panes and confirmed delete actions', (
     WidgetTester tester,
   ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
     final CustomLesson lesson = (await tester.runAsync(
       () => controller.customLessons.createLesson('My Lesson', 'Program'),
     ))!;
@@ -230,10 +332,10 @@ void main() {
     );
 
     expect(find.text('My Lesson'), findsOneWidget);
-    expect(find.text('Program'), findsOneWidget);
+    expect(find.text('Original'), findsOneWidget);
     expect(find.text('New Lesson'), findsOneWidget);
     expect(find.text('Delete Lesson'), findsOneWidget);
-    expect(find.text('Delete Project'), findsOneWidget);
+    expect(find.byTooltip('Delete Variant'), findsOneWidget);
     expect(find.text('Save Project As...'), findsNothing);
 
     await tester.tap(find.text('Delete Lesson'));
@@ -246,14 +348,55 @@ void main() {
       hasLength(1),
     );
 
-    await tester.tap(find.text('Delete Project'));
-    await tester.pumpAndSettle();
-    expect(find.text('Delete Custom Project?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    final IconButton deleteVariant = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.delete_outline).last,
+    );
+    expect(deleteVariant.onPressed, isNull);
     final CustomLesson persisted = (await tester.runAsync(
       controller.customLessons.discoverLessons,
     ))!.single;
     expect(persisted.projects, hasLength(1));
+  });
+
+  testWidgets('R11 My Lessons highlights and exposes selected neighbors', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    final CustomLesson lesson = (await tester.runAsync(
+      () => controller.customLessons.createLesson('My Lesson', 'Original'),
+    ))!;
+    final List<Project> variants = <Project>[];
+    for (int index = 1; index <= 12; index++) {
+      variants.add(
+        (await tester.runAsync(
+          () => controller.customLessons.createVariant(
+            index == 1 ? lesson.projects.single : variants.last,
+            'Variant $index',
+          ),
+        ))!,
+      );
+    }
+    controller.availableCustomLessons = <CustomLesson>[lesson];
+    controller.selectedCustomLesson = lesson;
+    controller.availableCustomProjects =
+        await tester.runAsync(
+          () => controller.customLessons.discoverProjects(lesson),
+        ) ??
+        <Project>[];
+    controller.selectedCustomProject = controller.availableCustomProjects[6];
+    controller.changeTab(LessonTab.myLessons);
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+    await tester.pumpAndSettle();
+
+    final String selectedName = controller.selectedCustomProject!.name;
+    final ListTile selectedTile = tester.widget<ListTile>(
+      find.widgetWithText(ListTile, selectedName),
+    );
+    expect(selectedTile.selected, isTrue);
+    expect(selectedTile.selectedTileColor, isNotNull);
+    expect(selectedTile.selectedColor, isNotNull);
   });
 }

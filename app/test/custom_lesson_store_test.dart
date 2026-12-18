@@ -37,16 +37,19 @@ void main() {
       kind: ProjectKind.custom,
       directory: directory,
     );
-    await File(p.join(directory.path, CustomLessonStore.projectManifestFileName))
-        .writeAsString(jsonEncode(<String, Object?>{
-          'schemaVersion': 1,
-          'id': project.id,
-          'name': project.name,
-          'originLessonId': project.originLessonId,
-          'createdAt': project.createdAt.toIso8601String(),
-          'lastOpenedAt': null,
-          'kind': project.kind.name,
-        }));
+    await File(
+      p.join(directory.path, CustomLessonStore.projectManifestFileName),
+    ).writeAsString(
+      jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'id': project.id,
+        'name': project.name,
+        'originLessonId': project.originLessonId,
+        'createdAt': project.createdAt.toIso8601String(),
+        'lastOpenedAt': null,
+        'kind': project.kind.name,
+      }),
+    );
     return project;
   }
 
@@ -319,5 +322,128 @@ void main() {
         .discoverProjects(bookLesson);
 
     expect(bookProjects, isEmpty);
+  });
+
+  test('G: creates a custom variant from the selected project', () async {
+    final CustomLesson lesson = await store.createLesson(
+      'Variants',
+      'Original',
+    );
+    final Project original = lesson.projects.single;
+    await original.sourceFile.writeAsString('selected edit\n');
+    await File(p.join(original.directory.path, 'doc', 'notes.txt'))
+        .create(recursive: true)
+        .then((File file) => file.writeAsString('copy me'));
+    await File(p.join(original.directory.path, 'ignored.pdb'))
+        .writeAsString('discard');
+
+    final Project variant = await store.createVariant(
+      original,
+      'Experiment',
+      prepareProject: (Project project) async {
+        await File(p.join(project.directory.path, '.generated'))
+            .writeAsString('ready');
+      },
+    );
+
+    expect(variant.isOriginal, isFalse);
+    expect(original.isOriginal, isTrue);
+    expect(await variant.sourceFile.readAsString(), 'selected edit\n');
+    expect(
+      await File(p.join(variant.directory.path, 'doc', 'notes.txt'))
+          .readAsString(),
+      'copy me',
+    );
+    expect(
+      await File(p.join(variant.directory.path, '.generated')).exists(),
+      isTrue,
+    );
+    expect(
+      await File(p.join(variant.directory.path, 'ignored.pdb')).exists(),
+      isFalse,
+    );
+  });
+
+  test('H: custom variants remain independent after restart', () async {
+    final CustomLesson lesson = await store.createLesson(
+      'Independent',
+      'Start',
+    );
+    final Project variant = await store.createVariant(
+      lesson.projects.single,
+      'Variant',
+    );
+    await variant.sourceFile.writeAsString('variant only\n');
+
+    final CustomLesson rediscovered = (await CustomLessonStore(
+      fixture.path,
+    ).discoverLessons()).single;
+    final Project reopened = rediscovered.projects.singleWhere(
+      (Project project) => project.id == variant.id,
+    );
+    expect(
+      await rediscovered.projects
+          .singleWhere((Project project) => project.isOriginal)
+          .sourceFile
+          .readAsString(),
+      contains('Hello World'),
+    );
+    expect(await reopened.sourceFile.readAsString(), 'variant only\n');
+  });
+
+  test('I: custom variant names are scoped to their lesson', () async {
+    final CustomLesson one = await store.createLesson('One', 'Start');
+    final CustomLesson two = await store.createLesson('Two', 'Start');
+
+    await store.createVariant(one.projects.single, 'Shared');
+    await store.createVariant(two.projects.single, 'shared');
+    await expectLater(
+      store.createVariant(one.projects.single, 'SHARED'),
+      throwsA(isA<PidException>()),
+    );
+  });
+
+  test(
+    'J: custom rename preserves stable identity and protects Original',
+    () async {
+      final CustomLesson lesson = await store.createLesson('Rename', 'Start');
+      final Project original = lesson.projects.single;
+      final Project variant = await store.createVariant(original, 'Before');
+
+      final Project renamed = await store.renameProject(variant, 'After');
+      final CustomLesson rediscovered = (await CustomLessonStore(
+        fixture.path,
+      ).discoverLessons()).single;
+
+      expect(renamed.id, variant.id);
+      expect(renamed.directory.path, variant.directory.path);
+      expect(
+        rediscovered.projects
+            .singleWhere((Project project) => project.id == variant.id)
+            .name,
+        'After',
+      );
+      await expectLater(
+        store.renameProject(original, 'Changed'),
+        throwsA(isA<PidException>()),
+      );
+    },
+  );
+
+  test('K: custom deletion preserves siblings and protects Original', () async {
+    final CustomLesson lesson = await store.createLesson('Delete', 'Start');
+    final Project original = lesson.projects.single;
+    final Project first = await store.createVariant(original, 'First');
+    final Project second = await store.createVariant(original, 'Second');
+
+    await store.deleteProject(first);
+
+    expect(await original.directory.exists(), isTrue);
+    expect(await second.directory.exists(), isTrue);
+    expect(await first.directory.exists(), isFalse);
+    await expectLater(
+      store.deleteProject(original),
+      throwsA(isA<PidException>()),
+    );
   });
 }

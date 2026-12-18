@@ -90,11 +90,20 @@ class PidController extends ChangeNotifier {
       toolStatus != null &&
       toolStatus!.isReady;
 
+  bool get canCreateVariant => !busy && activeSelectedProject != null;
+
+  bool get canRenameVariant =>
+      !busy &&
+      activeSelectedProject != null &&
+      !activeSelectedProject!.isOriginal;
+
+  bool get canDeleteVariant =>
+      !busy &&
+      activeSelectedProject != null &&
+      !activeSelectedProject!.isOriginal;
+
   bool get canDeleteCustomLesson =>
       tab == LessonTab.myLessons && !busy && selectedCustomLesson != null;
-
-  bool get canDeleteCustomProject =>
-      tab == LessonTab.myLessons && !busy && selectedCustomProject != null;
 
   bool get isRestoringOriginal =>
       _restoreState == _RestoreWorkflowState.restoring;
@@ -278,6 +287,126 @@ class PidController extends ChangeNotifier {
     }
   }
 
+  Future<void> createVariant(String name) async {
+    final Project? source = activeSelectedProject;
+    if (source == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      final Project created;
+      if (tab == LessonTab.pidLessons) {
+        final ToolStatus? tools = toolStatus;
+        if (tools == null || !tools.isReady) {
+          throw PidException(
+            'VS Code cannot be configured yet.',
+            tools?.problemMessage ?? 'Tool detection has not completed.',
+          );
+        }
+        created = await projects.createVariant(
+          source,
+          name,
+          prepareProject: (Project project) =>
+              vsCode.generateConfiguration(project, tools),
+        );
+        final Lesson? lesson = selectedLesson;
+        if (lesson != null) {
+          availableProjects = await projects.discoverProjects(lesson);
+          selectedProject = availableProjects.firstWhere(
+            (Project project) => project.id == created.id,
+          );
+        }
+      } else {
+        final ToolStatus? tools = toolStatus;
+        if (tools == null || !tools.isReady) {
+          throw PidException(
+            'VS Code cannot be configured yet.',
+            tools?.problemMessage ?? 'Tool detection has not completed.',
+          );
+        }
+        created = await customLessons.createVariant(
+          source,
+          name,
+          prepareProject: (Project project) =>
+              vsCode.generateConfiguration(project, tools),
+        );
+        await _reloadSelectedCustomLesson(preferredProjectId: created.id);
+      }
+      status = 'Created variant ${created.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> renameVariant(String name) async {
+    final Project? selected = activeSelectedProject;
+    if (selected == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      final Project renamed;
+      if (tab == LessonTab.pidLessons) {
+        renamed = await projects.renameProject(selected, name);
+        final Lesson? lesson = selectedLesson;
+        if (lesson != null) {
+          availableProjects = await projects.discoverProjects(lesson);
+          selectedProject = availableProjects.firstWhere(
+            (Project project) => project.id == renamed.id,
+          );
+        }
+      } else {
+        renamed = await customLessons.renameProject(selected, name);
+        await _reloadSelectedCustomLesson(preferredProjectId: renamed.id);
+      }
+      status = 'Renamed variant to ${renamed.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteVariant() async {
+    final Project? selected = activeSelectedProject;
+    if (selected == null || busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      if (tab == LessonTab.pidLessons) {
+        await projects.deleteProject(selected);
+        final Lesson? lesson = selectedLesson;
+        if (lesson != null) {
+          availableProjects = await projects.discoverProjects(lesson);
+          selectedProject = availableProjects.firstOrNull;
+        }
+      } else {
+        await customLessons.deleteProject(selected);
+        await _reloadSelectedCustomLesson();
+      }
+      status = 'Deleted variant ${selected.name}.';
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> navigateToProject(Project project) async {
     selectedProject = project;
     selectedProjectActivity = ProjectActivityState.unknown;
@@ -390,27 +519,6 @@ class PidController extends ChangeNotifier {
       await _reloadCustomLessons();
       await _reloadSelectedCustomLesson();
       status = 'Deleted ${lesson.name}.';
-    } catch (caught) {
-      _setFailure(caught);
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
-  }
-
-  Future<void> deleteCustomProject() async {
-    final Project? project = selectedCustomProject;
-    if (project == null || busy) {
-      return;
-    }
-    busy = true;
-    error = null;
-    status = null;
-    notifyListeners();
-    try {
-      await customLessons.deleteProject(project);
-      await _reloadSelectedCustomLesson();
-      status = 'Deleted ${project.name}.';
     } catch (caught) {
       _setFailure(caught);
     } finally {

@@ -173,6 +173,19 @@ void main() {
     expect(item.bottom, lessThanOrEqualTo(viewport.bottom + 0.01));
   }
 
+  void expectVariantHighlight(WidgetTester tester, String name) {
+    final ListTile tileWidget = tester.widget<ListTile>(tile(name));
+    expect(tileWidget.selected, isTrue);
+    expect(
+      tileWidget.selectedTileColor,
+      Theme.of(tester.element(tile(name))).colorScheme.secondaryContainer,
+    );
+    expect(
+      tileWidget.selectedColor,
+      Theme.of(tester.element(tile(name))).colorScheme.onSecondaryContainer,
+    );
+  }
+
   Future<void> jumpTo(WidgetTester tester, double offset) async {
     final ScrollableState scrollable = tester.state<ScrollableState>(
       find.byType(Scrollable).first,
@@ -488,6 +501,41 @@ void main() {
     expect(controller.selectedProject?.id, 'project-3');
   });
 
+  testWidgets('canned lesson right pane shows Original and variant actions', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(1);
+    controller.selectedLesson = controller.availableLessons.single;
+    controller.availableProjects = <Project>[
+      Project(
+        id: 'original',
+        name: 'Original',
+        originLessonId: controller.selectedLesson!.id,
+        createdAt: DateTime(2026),
+        kind: ProjectKind.definitive,
+        directory: Directory(fixture.path),
+        isOriginal: true,
+      ),
+      Project(
+        id: 'variant',
+        name: 'Experiment',
+        originLessonId: controller.selectedLesson!.id,
+        createdAt: DateTime(2026, 1, 2),
+        kind: ProjectKind.saved,
+        directory: Directory(fixture.path),
+        isOriginal: false,
+      ),
+    ];
+    controller.selectedProject = controller.availableProjects.first;
+    await pumpPage(tester);
+
+    expect(find.text('Original'), findsOneWidget);
+    expect(find.text('Experiment'), findsOneWidget);
+    expect(find.byTooltip('New Variant'), findsOneWidget);
+    expect(find.byTooltip('Rename Variant'), findsOneWidget);
+    expect(find.byTooltip('Delete Variant'), findsOneWidget);
+  });
+
   testWidgets('mouse selection retains Busy indicator and button launch', (
     WidgetTester tester,
   ) async {
@@ -673,6 +721,108 @@ void main() {
         expectFullyVisible(tester, 'project ${selectedIndex + 2}');
       }
     }
+  });
+
+  testWidgets('R1-R6 middle variant highlights and shows both neighbors', (
+    WidgetTester tester,
+  ) async {
+    controller.availableProjects = projects(20);
+    controller.selectedProject = controller.availableProjects[10];
+    await pumpPage(tester);
+    await tester.pumpAndSettle();
+
+    expectVariantHighlight(tester, 'project 11');
+    expectFullyVisible(tester, 'project 10');
+    expectFullyVisible(tester, 'project 11');
+    expectFullyVisible(tester, 'project 12');
+
+    controller.selectedProject = controller.availableProjects.first;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    expectFullyVisible(tester, 'project 1');
+    expectFullyVisible(tester, 'project 2');
+
+    controller.selectedProject = controller.availableProjects.last;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    expectFullyVisible(tester, 'project 19');
+    expectFullyVisible(tester, 'project 20');
+  });
+
+  testWidgets('R7-R8 boundary selection is fully visible and clamped', (
+    WidgetTester tester,
+  ) async {
+    controller.availableProjects = projects(30);
+    controller.selectedProject = controller.availableProjects[14];
+    await pumpPage(tester, size: const Size(1280, 720));
+    await tester.pumpAndSettle();
+
+    final ScrollableState scrollable = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.ancestor(of: tile('project 15'), matching: find.byType(Card)),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    controller.selectedProject = controller.availableProjects[25];
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    expectFullyVisible(tester, 'project 25');
+    expectFullyVisible(tester, 'project 26');
+    expectFullyVisible(tester, 'project 27');
+    expect(
+      scrollable.position.pixels,
+      lessThanOrEqualTo(scrollable.position.maxScrollExtent),
+    );
+  });
+
+  testWidgets('R9 return from VS Code keeps highlighted neighbors visible', (
+    WidgetTester tester,
+  ) async {
+    controller.availableProjects = projects(20);
+    controller.selectedProject = controller.availableProjects[12];
+    await pumpPage(tester);
+    await tester.pumpAndSettle();
+    final double offset = tester
+        .state<ScrollableState>(find.byType(Scrollable).last)
+        .position
+        .pixels;
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+
+    expectVariantHighlight(tester, 'project 13');
+    expectFullyVisible(tester, 'project 12');
+    expectFullyVisible(tester, 'project 13');
+    expectFullyVisible(tester, 'project 14');
+    expect(
+      tester
+          .state<ScrollableState>(find.byType(Scrollable).last)
+          .position
+          .pixels,
+      offset,
+    );
+  });
+
+  testWidgets('R10 switching lessons selects the correct highlighted variant', (
+    WidgetTester tester,
+  ) async {
+    controller.availableProjects = projects(8);
+    controller.selectedProject = controller.availableProjects[5];
+    await pumpPage(tester);
+    await tester.pumpAndSettle();
+
+    controller.availableProjects = projects(4);
+    controller.selectedProject = controller.availableProjects[2];
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+
+    expect(find.text('project 6'), findsNothing);
+    expectVariantHighlight(tester, 'project 3');
+    expectFullyVisible(tester, 'project 2');
+    expectFullyVisible(tester, 'project 3');
+    expectFullyVisible(tester, 'project 4');
   });
 
   testWidgets('mouse selection reveals the selected item and successor', (

@@ -135,4 +135,133 @@ void main() {
       throwsA(isA<PidException>()),
     );
   });
+
+  test('A: creates a canned variant from the selected project', () async {
+    final Project original = await store.ensureDefinitiveSandbox(lesson);
+    await original.sourceFile.writeAsString('selected edit\n');
+    await File(p.join(original.directory.path, 'doc', 'notes.txt'))
+        .create(recursive: true)
+        .then((File file) => file.writeAsString('copy me'));
+    await File(p.join(original.directory.path, 'misc.txt'))
+        .writeAsString('copy me too');
+    await File(p.join(original.directory.path, 'ignored.exe'))
+        .writeAsString('discard');
+
+    final Project variant = await store.createVariant(
+      original,
+      'Experiment',
+      prepareProject: (Project project) async {
+        await File(p.join(project.directory.path, '.generated'))
+            .writeAsString('ready');
+      },
+    );
+
+    expect(variant.name, 'Experiment');
+    expect(variant.id, isNot(original.id));
+    expect(variant.isOriginal, isFalse);
+    expect(original.isOriginal, isTrue);
+    expect(await variant.sourceFile.readAsString(), 'selected edit\n');
+    expect(
+      await File(p.join(variant.directory.path, 'doc', 'notes.txt'))
+          .readAsString(),
+      'copy me',
+    );
+    expect(
+      await File(p.join(variant.directory.path, 'misc.txt')).readAsString(),
+      'copy me too',
+    );
+    expect(
+      await File(p.join(variant.directory.path, '.generated')).exists(),
+      isTrue,
+    );
+    expect(
+      await File(p.join(variant.directory.path, 'ignored.exe')).exists(),
+      isFalse,
+    );
+  });
+
+  test('B: canned variants keep independent files', () async {
+    final Project original = await store.ensureDefinitiveSandbox(lesson);
+    final Project variant = await store.createVariant(original, 'Independent');
+    await variant.sourceFile.writeAsString('variant only\n');
+
+    expect(await original.sourceFile.readAsString(), contains('// Start of'));
+    expect(await variant.sourceFile.readAsString(), 'variant only\n');
+  });
+
+  test('C: canned variants and legacy siblings survive restart', () async {
+    final Project original = await store.ensureDefinitiveSandbox(lesson);
+    final Project legacy = await addSavedSibling(original, 'Legacy');
+    final Project variant = await store.createVariant(original, 'Modern');
+
+    final List<Project> rediscovered = await ProjectStore(fixture.path)
+        .discoverProjects(lesson);
+
+    expect(
+      rediscovered.map((Project project) => project.id),
+      containsAll(<String>[original.id, legacy.id, variant.id]),
+    );
+    expect(
+      rediscovered
+          .singleWhere((Project project) => project.id == original.id)
+          .isOriginal,
+      isTrue,
+    );
+    expect(
+      rediscovered
+          .where((Project project) => project.id != original.id)
+          .every((Project project) => !project.isOriginal),
+      isTrue,
+    );
+  });
+
+  test('D: canned names are unique only within a lesson', () async {
+    final Project original = await store.ensureDefinitiveSandbox(lesson);
+    final Lesson other = await fixture.addLesson('c01_p002_a_other');
+    final Project otherOriginal = await store.ensureDefinitiveSandbox(other);
+
+    await store.createVariant(original, 'Shared');
+    await store.createVariant(otherOriginal, 'shared');
+    await expectLater(
+      store.createVariant(original, 'SHARED'),
+      throwsA(isA<PidException>()),
+    );
+  });
+
+  test(
+    'E: canned rename preserves stable identity and rejects Original',
+    () async {
+      final Project original = await store.ensureDefinitiveSandbox(lesson);
+      final Project variant = await store.createVariant(original, 'Before');
+
+      final Project renamed = await store.renameProject(variant, 'After');
+      final Project restarted =
+          (await ProjectStore(fixture.path).discoverProjects(lesson))
+              .singleWhere((Project project) => project.id == variant.id);
+
+      expect(renamed.id, variant.id);
+      expect(renamed.directory.path, variant.directory.path);
+      expect(restarted.name, 'After');
+      await expectLater(
+        store.renameProject(original, 'Changed'),
+        throwsA(isA<PidException>()),
+      );
+    },
+  );
+
+  test('F: canned deletion removes only the selected non-original', () async {
+    final Project original = await store.ensureDefinitiveSandbox(lesson);
+    final Project first = await store.createVariant(original, 'First');
+    final Project second = await store.createVariant(original, 'Second');
+
+    await store.deleteProject(first);
+
+    expect(await original.directory.exists(), isTrue);
+    expect(await second.directory.exists(), isTrue);
+    expect(await first.directory.exists(), isFalse);
+    await expectLater(
+      store.deleteProject(original),
+      throwsA(isA<PidException>()),
+    );
+  });
 }

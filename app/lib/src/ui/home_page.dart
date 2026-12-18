@@ -419,6 +419,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                       controller,
                                                       project,
                                                     ),
+                                                onCreateVariant: () =>
+                                                    _showVariantNameDialog(
+                                                      controller,
+                                                      action:
+                                                          _VariantAction.create,
+                                                    ),
+                                                onRenameVariant: () =>
+                                                    _showVariantNameDialog(
+                                                      controller,
+                                                      action:
+                                                          _VariantAction.rename,
+                                                    ),
+                                                onDeleteVariant: () =>
+                                                    _confirmDeleteVariant(
+                                                      controller,
+                                                    ),
                                               ),
                                             ),
                                           ]
@@ -450,6 +466,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     _selectCustomProject(
                                                       controller,
                                                       project,
+                                                    ),
+                                                onCreateVariant: () =>
+                                                    _showVariantNameDialog(
+                                                      controller,
+                                                      action:
+                                                          _VariantAction.create,
+                                                    ),
+                                                onRenameVariant: () =>
+                                                    _showVariantNameDialog(
+                                                      controller,
+                                                      action:
+                                                          _VariantAction.rename,
+                                                    ),
+                                                onDeleteVariant: () =>
+                                                    _confirmDeleteVariant(
+                                                      controller,
                                                     ),
                                               ),
                                             ),
@@ -526,13 +558,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         icon: const Icon(Icons.delete_outline),
                         label: const Text('Delete Lesson'),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: controller.canDeleteCustomProject
-                            ? () => _confirmDeleteProject(controller)
-                            : null,
-                        icon: const Icon(Icons.delete_forever_outlined),
-                        label: const Text('Delete Project'),
-                      ),
                     ],
                     if (controller.tab == LessonTab.pidLessons)
                       OutlinedButton.icon(
@@ -586,6 +611,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (confirmed == true) {
       await controller.restoreOriginalAndOpen();
+    }
+  }
+
+  Future<void> _showVariantNameDialog(
+    PidController controller, {
+    required _VariantAction action,
+  }) async {
+    final String? name = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => _VariantNameDialog(
+        action: action,
+        initialName: action == _VariantAction.rename
+            ? controller.activeSelectedProject?.name ?? ''
+            : '',
+      ),
+    );
+    if (name != null) {
+      if (action == _VariantAction.create) {
+        await controller.createVariant(name);
+      } else {
+        await controller.renameVariant(name);
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteVariant(PidController controller) async {
+    final Project? project = controller.activeSelectedProject;
+    if (project == null) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete Variant?'),
+        content: SelectableText(
+          'Permanently delete variant "${project.name}"?\n'
+          'The Original and sibling variants will not be affected.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete Variant'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.deleteVariant();
     }
   }
 
@@ -669,38 +747,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (confirmed == true) {
       await controller.deleteCustomLesson();
-    }
-  }
-
-  Future<void> _confirmDeleteProject(PidController controller) async {
-    final Project? project = controller.selectedCustomProject;
-    if (project == null) {
-      return;
-    }
-    final bool? confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: const Text('Delete Custom Project?'),
-          content: SelectableText(
-            'Permanently delete "${project.name}"?\nThis cannot be undone.',
-          ),
-          actions: <Widget>[
-            TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Delete Project'),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed == true) {
-      await controller.deleteCustomProject();
     }
   }
 }
@@ -902,12 +948,18 @@ class _ProjectsPanel extends StatefulWidget {
     required this.scrollController,
     required this.onTapDown,
     required this.onSelect,
+    required this.onCreateVariant,
+    required this.onRenameVariant,
+    required this.onDeleteVariant,
   });
 
   final PidController controller;
   final ScrollController scrollController;
   final void Function(Offset globalPosition) onTapDown;
   final Future<void> Function(Project project) onSelect;
+  final VoidCallback onCreateVariant;
+  final VoidCallback onRenameVariant;
+  final VoidCallback onDeleteVariant;
 
   @override
   State<_ProjectsPanel> createState() => _ProjectsPanelState();
@@ -946,18 +998,27 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
       return;
     }
 
+    final int predecessorIndex = selectedIndex > 0
+        ? selectedIndex - 1
+        : selectedIndex;
     final int successorIndex = selectedIndex + 1 < projects.length
         ? selectedIndex + 1
         : selectedIndex;
+    final BuildContext? predecessorContext =
+        _projectKeys[projects[predecessorIndex].id]?.currentContext;
     final BuildContext? selectedContext =
         _projectKeys[projects[selectedIndex].id]?.currentContext;
     final BuildContext? successorContext =
         _projectKeys[projects[successorIndex].id]?.currentContext;
-    if (selectedContext == null || successorContext == null) {
+    if (predecessorContext == null ||
+        selectedContext == null ||
+        successorContext == null) {
       _jumpToEstimatedSelection(selectedIndex);
       return;
     }
 
+    final RenderBox predecessorBox =
+        predecessorContext.findRenderObject()! as RenderBox;
     final RenderBox selectedBox =
         selectedContext.findRenderObject()! as RenderBox;
     final RenderBox successorBox =
@@ -968,13 +1029,17 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
             as RenderBox;
     final Rect viewportRect =
         viewport.localToGlobal(Offset.zero) & viewport.size;
+    final Rect predecessorRect =
+        predecessorBox.localToGlobal(Offset.zero) & predecessorBox.size;
     final Rect selectedRect =
         selectedBox.localToGlobal(Offset.zero) & selectedBox.size;
     final Rect successorRect =
         successorBox.localToGlobal(Offset.zero) & successorBox.size;
 
     double delta = 0;
-    if (selectedRect.top < viewportRect.top) {
+    if (predecessorRect.top < viewportRect.top) {
+      delta = predecessorRect.top - viewportRect.top;
+    } else if (selectedRect.top < viewportRect.top) {
       delta = selectedRect.top - viewportRect.top;
     } else if (successorRect.bottom > viewportRect.bottom) {
       delta = successorRect.bottom - viewportRect.bottom;
@@ -1012,9 +1077,21 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              'Projects for ${controller.selectedLesson?.displayName ?? 'lesson'}',
-              style: Theme.of(context).textTheme.titleLarge,
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Projects for ${controller.selectedLesson?.displayName ?? 'lesson'}',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                _VariantActions(
+                  controller: controller,
+                  onCreate: widget.onCreateVariant,
+                  onRename: widget.onRenameVariant,
+                  onDelete: widget.onDeleteVariant,
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             if (controller.availableProjects.isEmpty)
@@ -1045,6 +1122,12 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                           child: ListTile(
                             key: _keyFor(project),
                             selected: selected,
+                            selectedTileColor: Theme.of(context)
+                                .colorScheme
+                                .secondaryContainer,
+                            selectedColor: Theme.of(context)
+                                .colorScheme
+                                .onSecondaryContainer,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
                             ),
@@ -1067,9 +1150,13 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                                 ),
                               ],
                             ),
-                            title: Text(project.name),
+                            title: Text(
+                              project.isOriginal ? 'Original' : project.name,
+                            ),
                             subtitle: Text(
-                              '${project.kindLabel} · ${project.createdAt.toLocal().toIso8601String()}',
+                              project.isOriginal
+                                  ? '${project.kindLabel} · protected'
+                                  : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
                             ),
                             onTap: () {
                               widget.onSelect(project);
@@ -1262,12 +1349,18 @@ class _CustomProjectsPanel extends StatefulWidget {
     required this.scrollController,
     required this.onTapDown,
     required this.onSelect,
+    required this.onCreateVariant,
+    required this.onRenameVariant,
+    required this.onDeleteVariant,
   });
 
   final PidController controller;
   final ScrollController scrollController;
   final void Function(Offset) onTapDown;
   final Future<void> Function(Project) onSelect;
+  final VoidCallback onCreateVariant;
+  final VoidCallback onRenameVariant;
+  final VoidCallback onDeleteVariant;
 
   @override
   State<_CustomProjectsPanel> createState() => _CustomProjectsPanelState();
@@ -1296,10 +1389,13 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
         return;
       }
       final int successor = index + 1 < projects.length ? index + 1 : index;
+      final int predecessor = index > 0 ? index - 1 : index;
+      final BuildContext? preceding =
+          _keys[projects[predecessor].id]?.currentContext;
       final BuildContext? selected = _keys[projects[index].id]?.currentContext;
       final BuildContext? following =
           _keys[projects[successor].id]?.currentContext;
-      if (selected == null || following == null) {
+      if (preceding == null || selected == null || following == null) {
         widget.scrollController.jumpTo(
           (index * 78.0).clamp(
             widget.scrollController.position.minScrollExtent,
@@ -1309,6 +1405,7 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
         return;
       }
       final RenderBox selectedBox = selected.findRenderObject()! as RenderBox;
+      final RenderBox precedingBox = preceding.findRenderObject()! as RenderBox;
       final RenderBox followingBox = following.findRenderObject()! as RenderBox;
       final RenderBox viewport =
           widget.scrollController.position.context.storageContext
@@ -1318,10 +1415,14 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
           viewport.localToGlobal(Offset.zero) & viewport.size;
       final Rect selectedRect =
           selectedBox.localToGlobal(Offset.zero) & selectedBox.size;
+      final Rect precedingRect =
+          precedingBox.localToGlobal(Offset.zero) & precedingBox.size;
       final Rect followingRect =
           followingBox.localToGlobal(Offset.zero) & followingBox.size;
       double delta = 0;
-      if (selectedRect.top < viewportRect.top) {
+      if (precedingRect.top < viewportRect.top) {
+        delta = precedingRect.top - viewportRect.top;
+      } else if (selectedRect.top < viewportRect.top) {
         delta = selectedRect.top - viewportRect.top;
       } else if (followingRect.bottom > viewportRect.bottom) {
         delta = followingRect.bottom - viewportRect.bottom;
@@ -1354,6 +1455,12 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                     'Projects for ${widget.controller.selectedCustomLesson?.name ?? 'lesson'}',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
+                ),
+                _VariantActions(
+                  controller: widget.controller,
+                  onCreate: widget.onCreateVariant,
+                  onRename: widget.onRenameVariant,
+                  onDelete: widget.onDeleteVariant,
                 ),
                 _SortMenu(
                   value: widget.controller.customProjectSort,
@@ -1388,9 +1495,19 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                             selected:
                                 widget.controller.selectedCustomProject?.id ==
                                 project.id,
-                            title: Text(project.name),
+                            selectedTileColor: Theme.of(context)
+                                .colorScheme
+                                .secondaryContainer,
+                            selectedColor: Theme.of(context)
+                                .colorScheme
+                                .onSecondaryContainer,
+                            title: Text(
+                              project.isOriginal ? 'Original' : project.name,
+                            ),
                             subtitle: Text(
-                              'Custom project · ${project.createdAt.toLocal().toIso8601String()}',
+                              project.isOriginal
+                                  ? 'Protected Original'
+                                  : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
                             ),
                             onTap: () => widget.onSelect(project),
                           ),
@@ -1441,6 +1558,97 @@ class _SortMenu extends StatelessWidget {
                 onChanged!(sort);
               }
             },
+    );
+  }
+}
+
+class _VariantActions extends StatelessWidget {
+  const _VariantActions({
+    required this.controller,
+    required this.onCreate,
+    required this.onRename,
+    required this.onDelete,
+  });
+
+  final PidController controller;
+  final VoidCallback onCreate;
+  final VoidCallback onRename;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        IconButton(
+          tooltip: 'New Variant',
+          onPressed: controller.canCreateVariant ? onCreate : null,
+          icon: const Icon(Icons.add),
+        ),
+        IconButton(
+          tooltip: 'Rename Variant',
+          onPressed: controller.canRenameVariant ? onRename : null,
+          icon: const Icon(Icons.edit),
+        ),
+        IconButton(
+          tooltip: 'Delete Variant',
+          onPressed: controller.canDeleteVariant ? onDelete : null,
+          icon: const Icon(Icons.delete_outline),
+        ),
+      ],
+    );
+  }
+}
+
+enum _VariantAction { create, rename }
+
+class _VariantNameDialog extends StatefulWidget {
+  const _VariantNameDialog({required this.action, required this.initialName});
+
+  final _VariantAction action;
+  final String initialName;
+
+  @override
+  State<_VariantNameDialog> createState() => _VariantNameDialogState();
+}
+
+class _VariantNameDialogState extends State<_VariantNameDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialName,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.action == _VariantAction.create
+            ? 'New Variant'
+            : 'Rename Variant',
+      ),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Variant name'),
+        onSubmitted: (String value) => Navigator.pop(context, value),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: Text(
+            widget.action == _VariantAction.create ? 'Create' : 'Rename',
+          ),
+        ),
+      ],
     );
   }
 }
