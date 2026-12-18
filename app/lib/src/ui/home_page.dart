@@ -566,7 +566,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return AlertDialog(
           title: const Text('Restore Original Lesson?'),
           content: const SelectableText(
-            'All changes to this sandbox will be permanently lost.\n'
+            'Changes to original lesson files will be permanently lost.\n'
+            'Unrelated learner-created files will be preserved.\n'
             'Saved projects will not be affected.',
           ),
           actions: <Widget>[

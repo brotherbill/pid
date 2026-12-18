@@ -139,6 +139,7 @@ class ProjectStore {
     bool originalMoved = false;
 
     try {
+      await _copyDirectory(destination, stage);
       await _copyDirectory(lesson.directory, stage, includeDisposable: true);
       final Project stagedProject = Project(
         id: original.id,
@@ -376,14 +377,14 @@ class ProjectStore {
       ignoredFileNames: <String>{manifestFileName},
     );
 
-    if (!_sameKeys(expected, staged)) {
-      throw FileSystemException(
-        'The staged replacement does not match the authoritative lesson.',
-        stage.path,
-      );
-    }
-
     for (final MapEntry<String, bool> entry in expected.entries) {
+      if (staged[entry.key] != entry.value) {
+        throw FileSystemException(
+          'The staged replacement is missing or changed authoritative entry: '
+          '${entry.key}',
+          stage.path,
+        );
+      }
       if (entry.value) {
         continue;
       }
@@ -435,18 +436,6 @@ class ProjectStore {
       entries[relative] = entity is Directory;
     }
     return entries;
-  }
-
-  bool _sameKeys(Map<String, bool> left, Map<String, bool> right) {
-    if (left.length != right.length) {
-      return false;
-    }
-    for (final MapEntry<String, bool> entry in left.entries) {
-      if (right[entry.key] != entry.value) {
-        return false;
-      }
-    }
-    return true;
   }
 
   Future<void> _deleteBackupAfterSuccess(Directory backup) async {

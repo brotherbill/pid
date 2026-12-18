@@ -134,7 +134,8 @@ void main() {
     expect(find.text('Restore Original Lesson?'), findsOneWidget);
     expect(
       find.text(
-        'All changes to this sandbox will be permanently lost.\n'
+        'Changes to original lesson files will be permanently lost.\n'
+        'Unrelated learner-created files will be preserved.\n'
         'Saved projects will not be affected.',
       ),
       findsOneWidget,

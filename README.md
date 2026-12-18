@@ -162,7 +162,8 @@ The confirmation reads:
 ```text
 Restore Original Lesson?
 
-All changes to this sandbox will be permanently lost.
+Changes to original lesson files will be permanently lost.
+Unrelated learner-created files will be preserved.
 Saved projects will not be affected.
 ```
 
@@ -177,10 +178,11 @@ failure rolls the previous sandbox back before PiD reports failure. If
 rollback itself cannot be proven, PiD reports the recovery location and does
 not claim the sandbox is unchanged.
 
-Successful restoration removes obsolete learner-created files from the
-definitive sandbox, leaves saved siblings untouched, and opens the restored
-definitive project in a new VS Code window. Cancel performs no filesystem
-changes, and no VS Code or debugger process is terminated.
+Successful restoration replaces authoritative lesson paths in the definitive
+sandbox, preserves unrelated learner-created files, leaves saved siblings
+untouched, and opens the restored definitive project in a new VS Code window.
+Cancel performs no filesystem changes, and no VS Code or debugger process is
+terminated.
 
 ## Preserved and regenerated files
 

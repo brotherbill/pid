@@ -206,7 +206,7 @@ void main() {
   );
 
   test(
-    'restoration replaces modified source and removes extra files',
+    'restoration replaces modified source and preserves unrelated files',
     () async {
       final String authoritativeSource = await File(
         p.join(lesson.directory.path, 'src', 'app.d'),
@@ -223,7 +223,7 @@ void main() {
       );
 
       expect(await restored.sourceFile.readAsString(), authoritativeSource);
-      expect(await extraFile.exists(), isFalse);
+      expect(await extraFile.readAsString(), 'remove me\n');
     },
   );
 
