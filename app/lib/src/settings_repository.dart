@@ -162,12 +162,56 @@ class FileSettingsRepository implements SettingsRepository {
     return number.toString().padLeft(2, '0');
   }
 
-  factory FileSettingsRepository.forCurrentUser() {
-    final String? localAppData = Platform.environment['LOCALAPPDATA'];
-    final String basePath =
-        localAppData ?? p.join(Directory.systemTemp.path, 'pid-user-settings');
+  factory FileSettingsRepository.forCurrentUser({
+    Map<String, String>? environment,
+    bool? isWindows,
+  }) {
+    final Map<String, String> resolvedEnvironment =
+        environment ?? Platform.environment;
+    if (isWindows == null && !Platform.isWindows && !Platform.isLinux) {
+      throw const PidException(
+        'This operating system is not supported by PiD.',
+        'PiD currently supports Windows and Linux.',
+      );
+    }
+    final bool windows = isWindows ?? Platform.isWindows;
+    final String basePath;
+    if (windows) {
+      basePath =
+          resolvedEnvironment['LOCALAPPDATA'] ??
+          p.join(Directory.systemTemp.path, 'pid-user-settings');
+    } else {
+      final String? xdgConfigHome = resolvedEnvironment['XDG_CONFIG_HOME'];
+      if (xdgConfigHome != null &&
+          xdgConfigHome.isNotEmpty &&
+          p.isAbsolute(xdgConfigHome)) {
+        basePath = xdgConfigHome;
+      } else {
+        final String? home = resolvedEnvironment['HOME'];
+        if (home == null || home.isEmpty || !p.isAbsolute(home)) {
+          throw const PidException(
+            'PiD settings storage could not be located.',
+            'Set XDG_CONFIG_HOME to an absolute path, or set HOME to an absolute path.',
+          );
+        }
+        if (FileSystemEntity.typeSync(home) == FileSystemEntityType.file) {
+          throw const PidException(
+            'PiD settings storage is not usable.',
+            'HOME must be a directory or a path that can be created as a directory.',
+          );
+        }
+        basePath = p.join(home, '.config');
+      }
+      if (FileSystemEntity.typeSync(basePath) == FileSystemEntityType.file) {
+        throw const PidException(
+          'PiD settings storage is not usable.',
+          'The Linux configuration path must be a directory or a path that can be created as a directory.',
+        );
+      }
+    }
+    const String applicationDirectory = 'PiD';
     return FileSettingsRepository(
-      File(p.join(basePath, 'PiD', 'settings.json')),
+      File(p.join(basePath, applicationDirectory, 'settings.json')),
     );
   }
 }

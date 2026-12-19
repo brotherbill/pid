@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -107,6 +108,177 @@ void main() {
     await tester.tap(find.byType(TextField).at(1));
     await tester.pumpAndSettle();
   }
+
+  Finder chapterField() => find.byWidgetPredicate(
+    (Widget widget) =>
+        widget is TextField && widget.decoration?.labelText == 'Chapter',
+  );
+
+  Future<void> pasteChapter(WidgetTester tester, String clipboardText) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, Object?>{'text': clipboardText};
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final EditableTextState editable = tester.state<EditableTextState>(
+      find.descendant(of: chapterField(), matching: find.byType(EditableText)),
+    );
+    await tester.runAsync(
+      () => editable.pasteText(SelectionChangedCause.toolbar),
+    );
+    await tester.pump();
+  }
+
+  Future<void> typeChapterDigit(WidgetTester tester, String digit) async {
+    final Finder field = chapterField();
+    final EditableTextState editable = tester.state<EditableTextState>(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    );
+    if (!editable.widget.focusNode.hasFocus) {
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+    }
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    final TextEditingValue current = input.value;
+    final TextEditingValue proposed = TextEditingValue(
+      text: current.text.replaceRange(
+        current.selection.start,
+        current.selection.end,
+        digit,
+      ),
+      selection: TextSelection.collapsed(
+        offset: current.selection.start + digit.length,
+      ),
+    );
+    final LogicalKeyboardKey key = switch (digit) {
+      '0' => LogicalKeyboardKey.digit0,
+      '1' => LogicalKeyboardKey.digit1,
+      '2' => LogicalKeyboardKey.digit2,
+      '3' => LogicalKeyboardKey.digit3,
+      '4' => LogicalKeyboardKey.digit4,
+      '5' => LogicalKeyboardKey.digit5,
+      '6' => LogicalKeyboardKey.digit6,
+      '7' => LogicalKeyboardKey.digit7,
+      '8' => LogicalKeyboardKey.digit8,
+      '9' => LogicalKeyboardKey.digit9,
+      _ => throw ArgumentError.value(digit),
+    };
+    await tester.sendKeyEvent(key, character: digit);
+    if (input.value != proposed) {
+      tester.testTextInput.updateEditingValue(proposed);
+    }
+    await tester.pump();
+  }
+
+  testWidgets('CHAPTER-01..07 accepts only one or two ASCII digits', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    final TextEditingController input = tester
+        .widget<TextField>(chapterField())
+        .controller!;
+    await tester.enterText(chapterField(), '');
+    await typeChapterDigit(tester, '0');
+    expect(input.text, '0');
+    await typeChapterDigit(tester, '9');
+    expect(input.text, '09');
+    await typeChapterDigit(tester, '1');
+    expect(input.text, '09');
+
+    for (final String invalid in <String>['A', ' ', '-', '.', '١']) {
+      input.value = const TextEditingValue(
+        text: '01',
+        selection: TextSelection.collapsed(offset: 1),
+      );
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: '0$invalid',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+      );
+      await tester.pump();
+      expect(input.value.text, '01', reason: 'input $invalid');
+    }
+  });
+
+  testWidgets(
+    'CHAPTER-08..09 invalid and overlength paste preserves textbox state',
+    (WidgetTester tester) async {
+      await pumpPage(tester);
+      final TextEditingController input = tester
+          .widget<TextField>(chapterField())
+          .controller!;
+      const TextSelection selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: 1,
+      );
+      input.value = const TextEditingValue(text: '12', selection: selection);
+      await tester.showKeyboard(chapterField());
+
+      await pasteChapter(tester, 'x');
+      expect(
+        input.value,
+        const TextEditingValue(text: '12', selection: selection),
+      );
+
+      await pasteChapter(tester, '345');
+      expect(
+        input.value,
+        const TextEditingValue(text: '12', selection: selection),
+      );
+    },
+  );
+
+  testWidgets('CHAPTER-10 deletion and replacement preserve caret behavior', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    final TextEditingController input = tester
+        .widget<TextField>(chapterField())
+        .controller!;
+    await tester.enterText(chapterField(), '12');
+    await tester.showKeyboard(chapterField());
+
+    input.value = const TextEditingValue(
+      text: '12',
+      selection: TextSelection(baseOffset: 0, extentOffset: 1),
+    );
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '7',
+        selection: TextSelection.collapsed(offset: 1),
+      ),
+    );
+    await tester.pump();
+    expect(
+      input.value,
+      const TextEditingValue(
+        text: '7',
+        selection: TextSelection.collapsed(offset: 1),
+      ),
+    );
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      ),
+    );
+    await tester.pump();
+    expect(input.text, isEmpty);
+  });
 
   testWidgets('selected Chapter 02 lesson has persistent visible state', (
     WidgetTester tester,
@@ -304,21 +476,23 @@ void main() {
     },
   );
 
-  testWidgets('invalid Chapter input is preserved and rejected on blur', (
+  testWidgets('invalid Chapter input is rejected before blur', (
     WidgetTester tester,
   ) async {
     await pumpPage(tester);
 
-    await enterChapterAndBlur(tester, 'abc');
+    await tester.enterText(find.byType(TextField).first, 'abc');
+    await tester.tap(find.byType(TextField).at(1));
+    await tester.pumpAndSettle();
 
     expect(controller.chapterLoadCount, 0);
     expect(controller.chapter, '01');
     expect(controller.availableLessons, hasLength(1));
     expect(
       tester.widget<TextField>(find.byType(TextField).first).controller!.text,
-      'abc',
+      '01',
     );
-    expect(controller.error, isNotNull);
+    expect(controller.error, isNull);
   });
 
   testWidgets('invalid Chapter input followed by Refresh does not load', (
@@ -345,12 +519,12 @@ void main() {
     WidgetTester tester,
   ) async {
     await pumpPage(tester);
-    expect(find.text('1 Lessons in Chapter 01'), findsOneWidget);
+    expect(find.text('1 Lesson in Chapter 01'), findsOneWidget);
 
     await enterChapterAndBlur(tester, '02');
 
     expect(find.text('2 Lessons in Chapter 02'), findsOneWidget);
-    expect(find.text('1 Lessons in Chapter 01'), findsNothing);
+    expect(find.text('1 Lesson in Chapter 01'), findsNothing);
   });
 
   testWidgets('missing Chapter 03 loads on blur without stale lessons', (
@@ -403,7 +577,9 @@ void main() {
       buttonRect.center.dy,
       moreOrLessEquals(fieldRect.center.dy, epsilon: 1),
     );
-    expect(buttonRect.left - fieldRect.right, moreOrLessEquals(16, epsilon: 1));
+    final Rect clearRect = tester.getRect(find.byTooltip('Clear chapter'));
+    expect(clearRect.left - fieldRect.right, moreOrLessEquals(12, epsilon: 1));
+    expect(buttonRect.left - clearRect.right, moreOrLessEquals(20, epsilon: 1));
   });
 
   testWidgets('Refresh Chapter reloads the currently entered chapter', (

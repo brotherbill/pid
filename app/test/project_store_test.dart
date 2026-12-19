@@ -156,7 +156,7 @@ void main() {
       },
     );
 
-    expect(variant.name, 'Experiment');
+    expect(variant.name, 'A_Experiment');
     expect(variant.id, isNot(original.id));
     expect(variant.isOriginal, isFalse);
     expect(original.isOriginal, isTrue);
@@ -215,17 +215,15 @@ void main() {
     );
   });
 
-  test('D: canned names are unique only within a lesson', () async {
+  test('D: allocated names are unique within each lesson', () async {
     final Project original = await store.ensureDefinitiveSandbox(lesson);
     final Lesson other = await fixture.addLesson('c01_p002_a_other');
     final Project otherOriginal = await store.ensureDefinitiveSandbox(other);
 
     await store.createVariant(original, 'Shared');
     await store.createVariant(otherOriginal, 'shared');
-    await expectLater(
-      store.createVariant(original, 'SHARED'),
-      throwsA(isA<PidException>()),
-    );
+    final Project repeated = await store.createVariant(original, 'SHARED');
+    expect(repeated.name, 'B_SHARED');
   });
 
   test(
@@ -241,7 +239,7 @@ void main() {
 
       expect(renamed.id, variant.id);
       expect(renamed.directory.path, variant.directory.path);
-      expect(restarted.name, 'After');
+      expect(restarted.name, 'A_After');
       await expectLater(
         store.renameProject(original, 'Changed'),
         throwsA(isA<PidException>()),

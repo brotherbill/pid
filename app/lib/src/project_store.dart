@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'core/pid_exception.dart';
 import 'models.dart';
 import 'project_activity_monitor.dart';
+import 'project_name_rules.dart';
+import 'project_sequence_store.dart';
 
 enum RestoreFaultPoint { staging, publication, rollback }
 
@@ -30,7 +32,11 @@ class ProjectStore {
     RestoreFaultInjector? restoreFaultInjector,
   }) : _clock = clock ?? DateTime.now,
        _idFactory = idFactory ?? _newId,
-       _activityMonitor = activityMonitor ?? WindowsProjectActivityMonitor(),
+       _activityMonitor =
+           activityMonitor ??
+           (Platform.isLinux
+               ? LinuxProjectActivityMonitor()
+               : WindowsProjectActivityMonitor()),
        _restoreFaultInjector = restoreFaultInjector ?? const NoRestoreFaults();
 
   static const String manifestFileName = '.pid-project.json';
@@ -40,6 +46,7 @@ class ProjectStore {
   final String Function() _idFactory;
   final ProjectActivityMonitor _activityMonitor;
   final RestoreFaultInjector _restoreFaultInjector;
+  ProjectActivityState? _latestActivityState;
 
   Directory get devDirectory => Directory(p.join(repositoryRoot, 'dev'));
   Directory get variantsDirectory =>
@@ -92,14 +99,30 @@ class ProjectStore {
     }
   }
 
-  Future<ProjectActivityState> inspectActivity(Project project) {
-    return _activityMonitor.inspect(project);
+  Future<ProjectActivityState> inspectActivity(Project project) async {
+    _latestActivityState = null;
+    final ProjectActivityState activity = await _activityMonitor.inspect(
+      project,
+    );
+    _latestActivityState = activity;
+    return activity;
+  }
+
+  ProjectActivityState? get latestActivityState => _latestActivityState;
+
+  ProjectActivityDiagnostic? get latestActivityDiagnostic {
+    final Object monitor = _activityMonitor;
+    return monitor is ProjectActivityDiagnosticSource
+        ? monitor.latestDiagnostic
+        : null;
   }
 
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project stagedProject) prepareStagedProject,
+    bool allowUnknown = false,
   }) async {
+    _latestActivityState = null;
     final Directory destination = Directory(
       p.join(devDirectory.path, lesson.id),
     );
@@ -122,7 +145,7 @@ class ProjectStore {
         sandboxUnchanged: true,
       );
     }
-    if (activity == ProjectActivityState.unknown) {
+    if (activity == ProjectActivityState.unknown && !allowUnknown) {
       throw const RestoreException(
         'The definitive sandbox activity is unknown.',
         'PiD cannot safely prove that VS Code or the project debugger is closed.',
@@ -158,6 +181,31 @@ class ProjectStore {
       await prepareStagedProject(stagedProject);
       await _validateAuthoritativeCopy(lesson.directory, stage);
       _restoreFaultInjector.check(RestoreFaultPoint.staging);
+
+      final ProjectActivityState finalActivity;
+      try {
+        finalActivity = await inspectActivity(original);
+      } catch (error) {
+        throw RestoreException(
+          'Project activity could not be determined before replacement.',
+          error.toString(),
+          sandboxUnchanged: true,
+        );
+      }
+      if (finalActivity == ProjectActivityState.active) {
+        throw const RestoreException(
+          'The definitive sandbox became active.',
+          'Close VS Code and any running debugger or program for this project, then try again.',
+          sandboxUnchanged: true,
+        );
+      }
+      if (finalActivity == ProjectActivityState.unknown && !allowUnknown) {
+        throw const RestoreException(
+          'The definitive sandbox activity became unknown.',
+          'PiD cannot safely prove that VS Code or the project debugger is closed.',
+          sandboxUnchanged: true,
+        );
+      }
 
       try {
         await destination.rename(backup.path);
@@ -201,6 +249,7 @@ class ProjectStore {
       await _deleteBackupAfterSuccess(backup);
       return restored;
     } on RestoreException {
+      await _deleteIfPresent(stage);
       rethrow;
     } catch (stagingError) {
       await _deleteIfPresent(stage);
@@ -250,13 +299,16 @@ class ProjectStore {
       }
     }
 
-    projects.sort((Project left, Project right) {
-      if (left.kind != right.kind) {
-        return left.kind == ProjectKind.definitive ? -1 : 1;
-      }
-      return left.name.toLowerCase().compareTo(right.name.toLowerCase());
-    });
+    projects.sort(compareProjectsForDisplay);
     return projects;
+  }
+
+  Future<String> nextVariantPrefix(Project selected) async {
+    _validateProjectId(selected.originLessonId);
+    return ProjectSequenceStore(
+      Directory(p.join(variantsDirectory.path, selected.originLessonId)),
+      lessonId: selected.originLessonId,
+    ).nextPrefixForPreviewSync();
   }
 
   Future<Project> cloneProject(
@@ -264,54 +316,80 @@ class ProjectStore {
     String requestedName, {
     Future<void> Function(Project project)? prepareProject,
   }) async {
-    final String name = _validateProjectName(requestedName);
-    final Project source = await _findProject(selected);
-    await _ensureProjectNameAvailable(source.originLessonId, name);
-
-    final String id = _idFactory();
-    _validateProjectId(id);
+    Project source = await _findProject(selected);
     final Directory parent = Directory(
       p.join(variantsDirectory.path, source.originLessonId),
+    );
+    final ProjectSequenceStore sequenceStore = ProjectSequenceStore(
+      parent,
+      lessonId: source.originLessonId,
+    );
+    final String previewPrefix = sequenceStore.nextPrefixForPreviewSync();
+    ProjectNameRules.validateDescriptiveName(
+      requestedName,
+      prefixLength: previewPrefix.length,
     );
     await _ensureStoragePathLinkFree(parent);
     await parent.create(recursive: true);
     await _ensureStoragePathLinkFree(parent);
-    final Directory destination = Directory(p.join(parent.path, id));
-    if (await destination.exists()) {
-      throw PidException('A project with this identifier already exists.', id);
-    }
-    final Directory temporary = await _newTemporaryDirectory(
-      'creating-variant-${source.originLessonId}',
-    );
-
+    late DateTime createdAt;
     try {
-      await _copyDirectory(source.directory, temporary);
-      final Project staged = Project(
-        id: id,
-        name: name,
-        originLessonId: source.originLessonId,
-        createdAt: _clock().toUtc(),
-        kind: ProjectKind.saved,
-        directory: temporary,
-        isOriginal: false,
-      );
-      await _writeManifest(temporary, staged);
-      if (prepareProject != null) {
-        await prepareProject(staged);
-        await _writeManifest(temporary, staged);
-      }
-      await temporary.rename(destination.path);
-      return Project(
-        id: id,
-        name: name,
-        originLessonId: source.originLessonId,
-        createdAt: staged.createdAt,
-        kind: ProjectKind.saved,
-        directory: destination,
-        isOriginal: false,
+      return await sequenceStore.createNext<Project>(
+        createProjectId: () => _idFactory(),
+        validateProjectId: _validateProjectId,
+        nameForSequence: (int sequence) {
+          final String prefix = ProjectSequenceStore.prefixForSequence(
+            sequence,
+          );
+          final String description = ProjectNameRules.validateDescriptiveName(
+            requestedName,
+            prefixLength: prefix.length,
+          );
+          return '${prefix}_$description';
+        },
+        ensureNameAvailable: (String name) async {
+          source = await _findProject(selected);
+          await _ensureProjectNameAvailable(source.originLessonId, name);
+        },
+        prepareProject:
+            (
+              Directory stagingDirectory,
+              int sequence,
+              String id,
+              String name,
+            ) async {
+              await _copyDirectory(source.directory, stagingDirectory);
+              createdAt = _clock().toUtc();
+              final Project staged = Project(
+                id: id,
+                name: name,
+                originLessonId: source.originLessonId,
+                createdAt: createdAt,
+                kind: ProjectKind.saved,
+                directory: stagingDirectory,
+                isOriginal: false,
+                allocatedSequence: sequence,
+              );
+              await _writeManifest(stagingDirectory, staged);
+              if (prepareProject != null) {
+                await prepareProject(staged);
+                await _writeManifest(stagingDirectory, staged);
+              }
+            },
+        createResult:
+            (Directory destination, int sequence, String id, String name) =>
+                Project(
+                  id: id,
+                  name: name,
+                  originLessonId: source.originLessonId,
+                  createdAt: createdAt,
+                  kind: ProjectKind.saved,
+                  directory: destination,
+                  isOriginal: false,
+                  allocatedSequence: sequence,
+                ),
       );
     } catch (error) {
-      await _deleteIfPresent(temporary);
       if (error is PidException) {
         rethrow;
       }
@@ -329,13 +407,26 @@ class ProjectStore {
   }) => cloneProject(selected, requestedName, prepareProject: prepareProject);
 
   Future<Project> renameProject(Project selected, String requestedName) async {
-    final String name = _validateProjectName(requestedName);
     final Project project = await _findProject(selected);
     if (project.isOriginal) {
       throw const PidException(
         'The Original project cannot be renamed.',
         'Create a named variant to use a different name.',
       );
+    }
+    final String name;
+    final String? prefix = project.allocatedPrefix;
+    if (prefix == null) {
+      name = _validateProjectName(requestedName);
+    } else {
+      final String description = ProjectNameRules.validateDescriptiveName(
+        requestedName,
+        prefixLength: prefix.length,
+      );
+      name = '${prefix}_$description';
+    }
+    if (name == project.name) {
+      return project;
     }
     await _ensureProjectNameAvailable(
       project.originLessonId,
@@ -351,6 +442,7 @@ class ProjectStore {
       kind: project.kind,
       directory: project.directory,
       isOriginal: false,
+      allocatedSequence: project.allocatedSequence,
     );
     await _writeManifestAtomically(project.directory, renamed);
     return renamed;
@@ -416,7 +508,12 @@ class ProjectStore {
         (ProjectKind value) => value.name == kindName,
         orElse: () => throw const FormatException('Unknown project kind.'),
       );
-      return Project(
+      final Object? sequenceValue = decoded['allocatedSequence'];
+      if (sequenceValue != null &&
+          (sequenceValue is! int || sequenceValue < 1 || sequenceValue > 702)) {
+        throw const FormatException('Invalid allocated project sequence.');
+      }
+      final Project project = Project(
         id: decoded['id'] as String,
         name: decoded['name'] as String,
         originLessonId: decoded['originLessonId'] as String,
@@ -424,7 +521,15 @@ class ProjectStore {
         kind: kind,
         directory: directory,
         isOriginal: kind == ProjectKind.definitive,
+        allocatedSequence: sequenceValue as int?,
       );
+      if (project.allocatedPrefix != null &&
+          !project.name.startsWith('${project.allocatedPrefix}_')) {
+        throw const FormatException(
+          'Allocated project sequence does not match its name.',
+        );
+      }
+      return project;
     } catch (error) {
       throw PidException(
         'Project metadata could not be read.',
@@ -444,6 +549,8 @@ class ProjectStore {
         'createdAt': project.createdAt.toIso8601String(),
         'kind': project.kind.name,
         'isOriginal': project.isOriginal,
+        if (project.allocatedSequence != null)
+          'allocatedSequence': project.allocatedSequence,
       }),
       flush: true,
     );
@@ -462,6 +569,9 @@ class ProjectStore {
       followLinks: false,
     )) {
       if (entity is! Directory) {
+        continue;
+      }
+      if (p.basename(entity.path).startsWith('.pid-')) {
         continue;
       }
       final Project project = await _readProject(entity);
@@ -499,7 +609,8 @@ class ProjectStore {
         if (await parent.exists()) {
           for (final FileSystemEntity variant
               in await parent.list(followLinks: false).toList()) {
-            if (variant is Directory) {
+            if (variant is Directory &&
+                !p.basename(variant.path).startsWith('.pid-')) {
               candidates.add(await _readProject(variant));
             }
           }
@@ -565,10 +676,10 @@ class ProjectStore {
     if (projects.any(
       (Project project) =>
           project.id != excludingProjectId &&
-          (project.isOriginal
-                  ? 'original'.toLowerCase()
-                  : project.name.toLowerCase()) ==
-              name.toLowerCase(),
+          ProjectNameRules.equalsIgnoringAsciiCase(
+            project.isOriginal ? 'Original' : project.name,
+            name,
+          ),
     )) {
       throw PidException(
         'A project named "$name" already exists in this lesson.',
@@ -596,6 +707,8 @@ class ProjectStore {
           'lastOpenedAt': project.lastOpenedAt?.toIso8601String(),
           'kind': project.kind.name,
           'isOriginal': project.isOriginal,
+          if (project.allocatedSequence != null)
+            'allocatedSequence': project.allocatedSequence,
         }),
         flush: true,
       );

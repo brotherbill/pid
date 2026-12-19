@@ -82,7 +82,7 @@ void main() {
         );
 
         expect(variant.id, 'stable-1');
-        expect(variant.name, 'Experiment');
+        expect(variant.name, 'A_Experiment');
         expect(
           variant.directory.path,
           p.join(fixture.path, 'dev', '.pid-variants', lesson.id, 'stable-1'),
@@ -108,7 +108,7 @@ void main() {
       },
     );
 
-    test('C: names are unique per lesson, case-insensitively', () async {
+    test('C: generated names are unique per lesson', () async {
       final Lesson lesson = await fixture.addLesson('c01_p001_a_first');
       final Lesson other = await fixture.addLesson('c01_p002_a_second');
       final ProjectStore store = ProjectStore(fixture.path);
@@ -116,13 +116,12 @@ void main() {
       final Project otherOriginal = await store.ensureDefinitiveSandbox(other);
       await (store as dynamic).cloneProject(original, 'Attempt');
 
-      await expectLater(
-        (store as dynamic).cloneProject(original, 'attempt'),
-        throwsA(isA<PidException>()),
-      );
+      final Project second =
+          await (store as dynamic).cloneProject(original, 'attempt') as Project;
+      expect(second.name, 'B_attempt');
       expect(
         (await (store as dynamic).cloneProject(otherOriginal, 'attempt')).name,
-        'attempt',
+        'A_attempt',
       );
     });
 
@@ -157,7 +156,7 @@ void main() {
         (await store.discoverProjects(lesson))
             .singleWhere((Project value) => value.id == variant.id)
             .name,
-        'After',
+        'A_After',
       );
     });
 
@@ -290,7 +289,7 @@ void main() {
     );
 
     test(
-      'J: custom rename keeps stable identity and rejects duplicates',
+      'J: custom rename keeps stable identity and permits distinct prefixes',
       () async {
         final CustomLessonStore store = CustomLessonStore(fixture.path);
         final CustomLesson lesson = await store.createLesson(
@@ -312,10 +311,12 @@ void main() {
         );
         expect(renamed.id, variant.id);
         expect(renamed.directory.path, variant.directory.path);
-        await expectLater(
-          (store as dynamic).renameProject(other, 'RENAMED'),
-          throwsA(isA<PidException>()),
+        final Project renamedOther = await (store as dynamic).renameProject(
+          other,
+          'RENAMED',
         );
+        expect(renamed.name, 'A_Renamed');
+        expect(renamedOther.name, 'B_RENAMED');
       },
     );
 
@@ -371,10 +372,7 @@ void main() {
 
   test('J2: custom variant name Original is reserved', () async {
     final CustomLessonStore store = CustomLessonStore(fixture.path);
-    final CustomLesson lesson = await store.createLesson(
-      'Variants',
-      'Program',
-    );
+    final CustomLesson lesson = await store.createLesson('Variants', 'Program');
 
     await expectLater(
       store.createVariant(lesson.projects.single, 'Original'),

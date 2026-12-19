@@ -391,17 +391,21 @@ void main() {
     expect(await reopened.sourceFile.readAsString(), 'variant only\n');
   });
 
-  test('I: custom variant names are scoped to their lesson', () async {
-    final CustomLesson one = await store.createLesson('One', 'Start');
-    final CustomLesson two = await store.createLesson('Two', 'Start');
+  test(
+    'I: allocated custom variant names are scoped to their lesson',
+    () async {
+      final CustomLesson one = await store.createLesson('One', 'Start');
+      final CustomLesson two = await store.createLesson('Two', 'Start');
 
-    await store.createVariant(one.projects.single, 'Shared');
-    await store.createVariant(two.projects.single, 'shared');
-    await expectLater(
-      store.createVariant(one.projects.single, 'SHARED'),
-      throwsA(isA<PidException>()),
-    );
-  });
+      await store.createVariant(one.projects.single, 'Shared');
+      await store.createVariant(two.projects.single, 'shared');
+      final Project repeated = await store.createVariant(
+        one.projects.single,
+        'SHARED',
+      );
+      expect(repeated.name, 'B_SHARED');
+    },
+  );
 
   test(
     'J: custom rename preserves stable identity and protects Original',
@@ -421,7 +425,7 @@ void main() {
         rediscovered.projects
             .singleWhere((Project project) => project.id == variant.id)
             .name,
-        'After',
+        'A_After',
       );
       await expectLater(
         store.renameProject(original, 'Changed'),

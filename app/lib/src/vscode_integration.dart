@@ -31,6 +31,44 @@ abstract interface class ExecutableLocator {
   Future<String?> locate(String command);
 }
 
+class LinuxExecutableLocator implements ExecutableLocator {
+  LinuxExecutableLocator({Map<String, String>? environment})
+    : _environment = environment ?? Platform.environment;
+
+  final Map<String, String> _environment;
+
+  @override
+  Future<String?> locate(String command) async {
+    if (p.basename(command) != command) {
+      return null;
+    }
+    final String? path = _environment['PATH'];
+    if (path == null || path.isEmpty) {
+      return null;
+    }
+
+    for (final String directory in path.split(':')) {
+      if (directory.isEmpty || !p.isAbsolute(directory)) {
+        continue;
+      }
+      final String candidate = p.normalize(p.join(directory, command));
+      try {
+        if (await FileSystemEntity.type(candidate, followLinks: true) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final FileStat stat = await File(candidate).stat();
+        if (stat.mode & 0x049 != 0) {
+          return candidate;
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return null;
+  }
+}
+
 class WindowsExecutableLocator implements ExecutableLocator {
   WindowsExecutableLocator({CommandRunner? runner})
     : _runner = runner ?? const ProcessCommandRunner();
@@ -68,22 +106,35 @@ class WindowsExecutableLocator implements ExecutableLocator {
 }
 
 class VsCodeIntegration {
-  VsCodeIntegration({ExecutableLocator? locator, CommandRunner? runner})
-    : _locator = locator ?? WindowsExecutableLocator(runner: runner),
-      _runner = runner ?? const ProcessCommandRunner();
+  VsCodeIntegration({
+    ExecutableLocator? locator,
+    CommandRunner? runner,
+    ToolPlatform? platform,
+  }) : _platform = platform ?? VsCodeIntegration._currentPlatform(),
+       _locator =
+           locator ??
+           VsCodeIntegration._createLocator(
+             platform ?? VsCodeIntegration._currentPlatform(),
+             runner: runner,
+           ),
+       _runner = runner ?? const ProcessCommandRunner();
 
   static const List<String> requiredExtensions = <String>[
     'ms-vscode.cpptools',
     'webfreak.code-d',
   ];
 
+  final ToolPlatform _platform;
   final ExecutableLocator _locator;
   final CommandRunner _runner;
+
+  ToolPlatform get platform => _platform;
 
   Future<ToolStatus> inspectTools() async {
     final List<String?> paths = await Future.wait(<Future<String?>>[
       _locator.locate('code'),
       _locator.locate('dmd'),
+      if (_platform == ToolPlatform.linux) _locator.locate('gdb'),
     ]);
     final String? codePath = paths[0];
     final String? compilerPath = paths[1];
@@ -121,6 +172,8 @@ class VsCodeIntegration {
       compilerPath: compilerPath,
       debuggerReady: debuggerReady,
       missingExtensions: missingExtensions,
+      debuggerPath: _platform == ToolPlatform.linux ? paths[2] : null,
+      platform: _platform,
     );
   }
 
@@ -130,6 +183,10 @@ class VsCodeIntegration {
         'VS Code cannot be configured yet.',
         tools.problemMessage,
       );
+    }
+    if (tools.platform == ToolPlatform.linux) {
+      await _generateLinuxConfiguration(project, tools);
+      return;
     }
     if (!await project.sourceFile.exists()) {
       throw PidException(
@@ -191,6 +248,134 @@ class VsCodeIntegration {
         error.toString(),
       );
     }
+  }
+
+  Future<void> _generateLinuxConfiguration(
+    Project project,
+    ToolStatus tools,
+  ) async {
+    final String name = project.name;
+    if (name.isEmpty ||
+        name == '.' ||
+        name == '..' ||
+        p.posix.basename(name) != name ||
+        name.contains(r'${') ||
+        name.contains('\u0000')) {
+      throw const PidException('Invalid Linux project path.');
+    }
+
+    if (await FileSystemEntity.type(project.sourceFile.path) !=
+        FileSystemEntityType.file) {
+      throw PidException(
+        'The selected project does not contain src/app.d.',
+        project.directory.path,
+      );
+    }
+
+    final String root;
+    final String source;
+    try {
+      root = p.posix.normalize(
+        await project.directory.resolveSymbolicLinks(),
+      );
+      source = p.posix.normalize(
+        await project.sourceFile.resolveSymbolicLinks(),
+      );
+    } on FileSystemException catch (error) {
+      throw PidException('Invalid Linux project path.', error.toString());
+    }
+    if (!p.posix.isAbsolute(root) ||
+        !await Directory(root).exists() ||
+        source != p.posix.join(root, 'src', 'app.d')) {
+      throw const PidException('Invalid Linux project path.');
+    }
+
+    final Directory vscode = Directory(p.posix.join(root, '.vscode'));
+    try {
+      if (await FileSystemEntity.type(
+            vscode.path,
+            followLinks: false,
+          ) ==
+          FileSystemEntityType.link) {
+        throw const PidException('Invalid Linux project path.');
+      }
+      await vscode.create(recursive: true);
+      if (p.posix.normalize(await vscode.resolveSymbolicLinks()) !=
+          p.posix.join(root, '.vscode')) {
+        throw const PidException('Invalid Linux project path.');
+      }
+
+      final String output = r'${workspaceFolder}/' + name;
+      final String sourcePath = r'${workspaceFolder}/src/app.d';
+      final String buildTask = 'Build $name';
+      final Map<String, Object?> tasks = <String, Object?>{
+        'version': '2.0.0',
+        'tasks': <Object?>[
+          <String, Object?>{
+            'label': buildTask,
+            'type': 'process',
+            'command': tools.compilerPath,
+            'args': <Object?>['-g', '-debug', '-of=$output', sourcePath],
+            'options': <String, Object?>{'cwd': r'${workspaceFolder}'},
+            'problemMatcher': <Object?>[],
+            'group': <String, Object?>{'kind': 'build', 'isDefault': true},
+          },
+        ],
+      };
+      final Map<String, Object?> launch = <String, Object?>{
+        'version': '0.2.0',
+        'configurations': <Object?>[
+          <String, Object?>{
+            'name': 'Debug $name',
+            'type': 'cppdbg',
+            'request': 'launch',
+            'program': output,
+            'args': <Object?>[],
+            'stopAtEntry': false,
+            'cwd': r'${workspaceFolder}',
+            'environment': <Object?>[],
+            'externalConsole': false,
+            'MIMode': 'gdb',
+            'miDebuggerPath': tools.debuggerPath,
+            'preLaunchTask': buildTask,
+          },
+        ],
+      };
+
+      await _writeJson(File(p.posix.join(vscode.path, 'tasks.json')), tasks);
+      await _writeJson(File(p.posix.join(vscode.path, 'launch.json')), launch);
+    } catch (error) {
+      if (error is PidException) {
+        rethrow;
+      }
+      throw PidException(
+        'VS Code configuration could not be generated.',
+        error.toString(),
+      );
+    }
+  }
+
+  static ToolPlatform _currentPlatform() {
+    if (Platform.isWindows) {
+      return ToolPlatform.windows;
+    }
+    if (Platform.isLinux) {
+      return ToolPlatform.linux;
+    }
+    throw const PidException(
+      'This operating system is not supported by PiD.',
+      'PiD currently supports Windows and Linux.',
+    );
+  }
+
+  static ExecutableLocator _createLocator(
+    ToolPlatform platform, {
+    CommandRunner? runner,
+  }) {
+    return switch (platform) {
+      ToolPlatform.windows => WindowsExecutableLocator(runner: runner),
+      ToolPlatform.linux => LinuxExecutableLocator(),
+    };
   }
 
   Future<void> launch(Project project, {ToolStatus? tools}) async {

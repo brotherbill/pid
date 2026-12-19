@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -268,11 +267,8 @@ void main() {
         find.widgetWithText(SelectableText, project.directory.path),
         findsOneWidget,
       );
-      final OutlinedButton restore = tester.widget<OutlinedButton>(
-        find.widgetWithText(
-          OutlinedButton,
-          'Restore Original & Open in VS Code',
-        ),
+      final FilledButton restore = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Open in VS Code'),
       );
       expect(restore.onPressed, isNull);
     },
@@ -310,7 +306,9 @@ void main() {
         return;
       }
       final Project project = await store.ensureDefinitiveSandbox(writing);
-      final VsCodeIntegration vscode = VsCodeIntegration();
+      final VsCodeIntegration vscode = VsCodeIntegration(
+        platform: ToolPlatform.windows,
+      );
       await vscode.generateConfiguration(
         project,
         ToolStatus(
@@ -349,14 +347,13 @@ void main() {
 }
 
 Future<String?> _which(String command) async {
-  final ProcessResult result = await Process.run('where.exe', <String>[
-    command,
-  ]);
-  if (result.exitCode != 0) {
+  final ExecutableLocator locator;
+  if (Platform.isWindows) {
+    locator = WindowsExecutableLocator();
+  } else if (Platform.isLinux) {
+    locator = LinuxExecutableLocator();
+  } else {
     return null;
   }
-  return const LineSplitter()
-      .convert(result.stdout.toString())
-      .map((String line) => line.trim())
-      .firstWhere((String line) => line.isNotEmpty, orElse: () => '');
+  return locator.locate(command);
 }

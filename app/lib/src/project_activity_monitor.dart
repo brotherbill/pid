@@ -1,11 +1,938 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
+
+import 'package:path/path.dart' as p;
 
 import 'models.dart';
 import 'vscode_integration.dart';
 
 abstract interface class ProjectActivityMonitor {
   Future<ProjectActivityState> inspect(Project project);
+}
+
+abstract interface class ProjectActivityDiagnosticSource {
+  ProjectActivityDiagnostic? get latestDiagnostic;
+}
+
+abstract interface class ProcFilesystemReader {
+  Future<String?> readStat(int pid);
+  Future<String?> readStatus(int pid);
+  Future<String?> readExe(int pid);
+  Future<String?> readCmdline(int pid);
+  Future<String?> readCwd(int pid);
+  Future<int?> readStartTime(int pid);
+}
+
+abstract interface class ProcessInspector {
+  Future<List<int>> listPids();
+}
+
+class LinuxProcStatRecord {
+  const LinuxProcStatRecord({
+    required this.pid,
+    required this.commandName,
+    required this.state,
+    required this.parentPid,
+    required this.startTimeTicks,
+  });
+
+  final int pid;
+  final String commandName;
+  final String state;
+  final int parentPid;
+  final int startTimeTicks;
+}
+
+class LinuxProcStatParser {
+  const LinuxProcStatParser();
+
+  LinuxProcStatRecord? parse(String record, {int? expectedPid}) {
+    final Match? match = RegExp(
+      r'^(\d+) \((.*)\) ([A-Za-z]) (.*)$',
+      dotAll: true,
+    ).firstMatch(record.trimRight());
+    if (match == null) return null;
+    final int? pid = int.tryParse(match[1]!);
+    final String state = match[3]!;
+    if (pid == null ||
+        pid <= 0 ||
+        (expectedPid != null && pid != expectedPid) ||
+        !'RSDZTXxKWPI'.contains(state) && state != 't') {
+      return null;
+    }
+    final List<String> fields = match[4]!.trim().split(RegExp(r'\s+'));
+    if (fields.length < 19 ||
+        fields
+            .take(19)
+            .any((String field) => !RegExp(r'^-?\d+$').hasMatch(field))) {
+      return null;
+    }
+    final int? parentPid = int.tryParse(fields[0]);
+    final int? startTime = int.tryParse(fields[18]);
+    if (parentPid == null ||
+        parentPid < 0 ||
+        startTime == null ||
+        startTime < 0) {
+      return null;
+    }
+    return LinuxProcStatRecord(
+      pid: pid,
+      commandName: match[2]!,
+      state: state,
+      parentPid: parentPid,
+      startTimeTicks: startTime,
+    );
+  }
+}
+
+class LinuxProcFilesystemReader
+    implements ProcFilesystemReader, ProcessInspector {
+  LinuxProcFilesystemReader({Directory? procDirectory})
+    : _procDirectory = procDirectory ?? Directory('/proc');
+
+  final Directory _procDirectory;
+
+  String _path(int pid, String name) => '${_procDirectory.path}/$pid/$name';
+
+  @override
+  Future<List<int>> listPids() async {
+    final List<int> pids = <int>[];
+    await for (final FileSystemEntity entity in _procDirectory.list(
+      followLinks: false,
+    )) {
+      if (entity is! Directory) continue;
+      final String name = entity.uri.pathSegments
+          .where((String segment) => segment.isNotEmpty)
+          .last;
+      if (!RegExp(r'^\d+$').hasMatch(name)) continue;
+      final int? pid = int.tryParse(name);
+      if (pid != null && pid > 0) pids.add(pid);
+    }
+    pids.sort();
+    return pids;
+  }
+
+  @override
+  Future<String> readStat(int pid) => File(_path(pid, 'stat')).readAsString();
+
+  @override
+  Future<String> readStatus(int pid) =>
+      File(_path(pid, 'status')).readAsString();
+
+  @override
+  Future<String> readExe(int pid) => Link(_path(pid, 'exe')).target();
+
+  @override
+  Future<String> readCwd(int pid) => Link(_path(pid, 'cwd')).target();
+
+  @override
+  Future<String> readCmdline(int pid) async =>
+      utf8.decode(await File(_path(pid, 'cmdline')).readAsBytes());
+
+  @override
+  Future<int?> readStartTime(int pid) async => const LinuxProcStatParser()
+      .parse(await readStat(pid), expectedPid: pid)
+      ?.startTimeTicks;
+}
+
+class LinuxProcessSnapshot {
+  const LinuxProcessSnapshot({
+    required this.stat,
+    required this.executable,
+    required this.arguments,
+    required this.workingDirectory,
+    required this.parentPidStable,
+    this.tracerPid,
+    this.tracerStartTimeTicks,
+    this.debuggerFailure,
+  });
+
+  final LinuxProcStatRecord stat;
+  final String executable;
+  final List<String> arguments;
+  final String workingDirectory;
+  final bool parentPidStable;
+  final int? tracerPid;
+  final int? tracerStartTimeTicks;
+  final LinuxProcInspectionFailureKind? debuggerFailure;
+}
+
+enum LinuxProcInspectionFailureKind {
+  processDisappeared,
+  malformedRecord,
+  permissionDenied,
+  pidReused,
+  missingExecutable,
+  missingCommandLine,
+  contradictoryObservations,
+  debuggerEvidenceUnavailable,
+  unavailable,
+}
+
+class LinuxProcStatusParser {
+  const LinuxProcStatusParser();
+
+  int parseTracerPid(String status) {
+    final List<String> entries = status
+        .split('\n')
+        .where((String line) => line.startsWith('TracerPid:'))
+        .toList();
+    if (entries.length != 1) {
+      throw const FormatException('status has no unique TracerPid field');
+    }
+    final String value = entries.single.substring('TracerPid:'.length).trim();
+    if (!RegExp(r'^\d+$').hasMatch(value)) {
+      throw const FormatException('status TracerPid is malformed');
+    }
+    final int? tracerPid = int.tryParse(value);
+    if (tracerPid == null || tracerPid < 0) {
+      throw const FormatException('status TracerPid is invalid');
+    }
+    return tracerPid;
+  }
+}
+
+class _TracerPidObservation {
+  const _TracerPidObservation(this.pid, this.startTimeTicks, this.failure);
+
+  final int? pid;
+  final int? startTimeTicks;
+  final LinuxProcInspectionFailureKind? failure;
+}
+
+class LinuxProcInspectionException implements Exception {
+  const LinuxProcInspectionException(
+    this.pid,
+    this.reason, {
+    this.kind = LinuxProcInspectionFailureKind.unavailable,
+  });
+
+  final int pid;
+  final String reason;
+  final LinuxProcInspectionFailureKind kind;
+
+  @override
+  String toString() => 'Process $pid: $reason';
+}
+
+class LinuxProcProcessInspector {
+  const LinuxProcProcessInspector(this.reader);
+
+  final ProcFilesystemReader reader;
+
+  bool _isStopped(String state) => state == 'T' || state == 't';
+
+  Future<_TracerPidObservation> _readTracerPid(int pid) async {
+    try {
+      final String? status = await reader.readStatus(pid);
+      if (status == null) {
+        return const _TracerPidObservation(
+          null,
+          null,
+          LinuxProcInspectionFailureKind.debuggerEvidenceUnavailable,
+        );
+      }
+      final int tracerPid = const LinuxProcStatusParser().parseTracerPid(
+        status,
+      );
+      if (tracerPid == 0) {
+        return const _TracerPidObservation(0, null, null);
+      }
+      final int? tracerStartTime = await reader.readStartTime(tracerPid);
+      if (tracerStartTime == null) {
+        return const _TracerPidObservation(
+          null,
+          null,
+          LinuxProcInspectionFailureKind.debuggerEvidenceUnavailable,
+        );
+      }
+      return _TracerPidObservation(tracerPid, tracerStartTime, null);
+    } on FileSystemException catch (error) {
+      final String message = '${error.message} ${error.osError?.message ?? ''}'
+          .toLowerCase();
+      final bool permissionDenied =
+          error.osError?.errorCode == 13 ||
+          message.contains('permission denied');
+      return _TracerPidObservation(
+        null,
+        null,
+        permissionDenied
+            ? LinuxProcInspectionFailureKind.permissionDenied
+            : LinuxProcInspectionFailureKind.debuggerEvidenceUnavailable,
+      );
+    } on FormatException {
+      return const _TracerPidObservation(
+        null,
+        null,
+        LinuxProcInspectionFailureKind.malformedRecord,
+      );
+    }
+  }
+
+  Future<LinuxProcessSnapshot> inspect(int pid) async {
+    const LinuxProcStatParser parser = LinuxProcStatParser();
+    final String? firstStat = await reader.readStat(pid);
+    final LinuxProcStatRecord? first = firstStat == null
+        ? null
+        : parser.parse(firstStat, expectedPid: pid);
+    if (firstStat == null) {
+      throw LinuxProcInspectionException(
+        pid,
+        'process disappeared before stat',
+        kind: LinuxProcInspectionFailureKind.processDisappeared,
+      );
+    }
+    if (first == null) {
+      throw LinuxProcInspectionException(
+        pid,
+        'malformed stat',
+        kind: LinuxProcInspectionFailureKind.malformedRecord,
+      );
+    }
+    final bool firstStopped = _isStopped(first.state);
+    final _TracerPidObservation? firstTracer = firstStopped
+        ? await _readTracerPid(pid)
+        : null;
+    final String? executable = await reader.readExe(pid);
+    final String? cmdline = await reader.readCmdline(pid);
+    final String? cwd = await reader.readCwd(pid);
+    if (executable == null || executable.isEmpty) {
+      throw LinuxProcInspectionException(
+        pid,
+        'missing executable evidence',
+        kind: LinuxProcInspectionFailureKind.missingExecutable,
+      );
+    }
+    if (cmdline == null) {
+      throw LinuxProcInspectionException(
+        pid,
+        'missing command-line evidence',
+        kind: LinuxProcInspectionFailureKind.missingCommandLine,
+      );
+    }
+    if (cwd == null || cwd.isEmpty) {
+      throw LinuxProcInspectionException(
+        pid,
+        'missing working-directory evidence',
+        kind: LinuxProcInspectionFailureKind.unavailable,
+      );
+    }
+    if (cmdline.isNotEmpty && !cmdline.endsWith('\u0000')) {
+      throw LinuxProcInspectionException(
+        pid,
+        'malformed command-line record',
+        kind: LinuxProcInspectionFailureKind.malformedRecord,
+      );
+    }
+    final String? finalExecutable = await reader.readExe(pid);
+    final String? finalCmdline = await reader.readCmdline(pid);
+    final String? finalCwd = await reader.readCwd(pid);
+    final _TracerPidObservation? lastTracer = firstStopped
+        ? await _readTracerPid(pid)
+        : null;
+    final String? lastStat = await reader.readStat(pid);
+    final LinuxProcStatRecord? last = lastStat == null
+        ? null
+        : parser.parse(lastStat, expectedPid: pid);
+    if (lastStat == null) {
+      throw LinuxProcInspectionException(
+        pid,
+        'process disappeared during final identity check',
+        kind: LinuxProcInspectionFailureKind.processDisappeared,
+      );
+    }
+    if (last == null) {
+      throw LinuxProcInspectionException(
+        pid,
+        'malformed final stat',
+        kind: LinuxProcInspectionFailureKind.malformedRecord,
+      );
+    }
+    if (first.startTimeTicks != last.startTimeTicks) {
+      throw LinuxProcInspectionException(
+        pid,
+        'PID start identity changed',
+        kind: LinuxProcInspectionFailureKind.pidReused,
+      );
+    }
+    if (executable != finalExecutable ||
+        cmdline != finalCmdline ||
+        cwd != finalCwd) {
+      throw LinuxProcInspectionException(
+        pid,
+        'process identity changed during inspection',
+        kind: LinuxProcInspectionFailureKind.contradictoryObservations,
+      );
+    }
+    LinuxProcInspectionFailureKind? debuggerFailure;
+    int? tracerPid;
+    int? tracerStartTimeTicks;
+    if (firstStopped) {
+      final _TracerPidObservation firstObservation = firstTracer!;
+      final _TracerPidObservation lastObservation = lastTracer!;
+      debuggerFailure = firstObservation.failure ?? lastObservation.failure;
+      if (debuggerFailure == null) {
+        if (firstObservation.pid != lastObservation.pid ||
+            firstObservation.startTimeTicks != lastObservation.startTimeTicks ||
+            (first.state == 't' && firstObservation.pid == 0)) {
+          debuggerFailure =
+              LinuxProcInspectionFailureKind.contradictoryObservations;
+        } else {
+          tracerPid = lastObservation.pid;
+          tracerStartTimeTicks = lastObservation.startTimeTicks;
+        }
+      }
+    } else if (_isStopped(last.state)) {
+      debuggerFailure =
+          LinuxProcInspectionFailureKind.debuggerEvidenceUnavailable;
+    }
+    return LinuxProcessSnapshot(
+      stat: last,
+      executable: executable,
+      arguments: cmdline.isEmpty
+          ? const <String>[]
+          : List<String>.unmodifiable(
+              cmdline.substring(0, cmdline.length - 1).split('\u0000'),
+            ),
+      workingDirectory: cwd,
+      parentPidStable: first.parentPid == last.parentPid,
+      tracerPid: tracerPid,
+      tracerStartTimeTicks: tracerStartTimeTicks,
+      debuggerFailure: debuggerFailure,
+    );
+  }
+}
+
+class _LinuxProcessIdentity {
+  const _LinuxProcessIdentity(this.pid, this.startTimeTicks);
+
+  final int pid;
+  final int startTimeTicks;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _LinuxProcessIdentity &&
+      other.pid == pid &&
+      other.startTimeTicks == startTimeTicks;
+
+  @override
+  int get hashCode => Object.hash(pid, startTimeTicks);
+}
+
+class _ProjectLineageState {
+  int generation = 0;
+  int nextInspection = 0;
+  int latestCommittedInspection = 0;
+  final Map<int, _LinuxProcessIdentity> knownIdentityByPid =
+      <int, _LinuxProcessIdentity>{};
+  final Map<int, int> knownPidGeneration = <int, int>{};
+  final Map<_LinuxProcessIdentity, Set<_LinuxProcessIdentity>> rootsByProcess =
+      <_LinuxProcessIdentity, Set<_LinuxProcessIdentity>>{};
+  final Map<_LinuxProcessIdentity, int> parentPidByProcess =
+      <_LinuxProcessIdentity, int>{};
+  final Map<_LinuxProcessIdentity, _LinuxProcessIdentity?>
+  parentIdentityByProcess = <_LinuxProcessIdentity, _LinuxProcessIdentity?>{};
+  final Map<_LinuxProcessIdentity, int> lastSeenGeneration =
+      <_LinuxProcessIdentity, int>{};
+}
+
+class LinuxProjectActivityMonitor
+    implements ProjectActivityMonitor, ProjectActivityDiagnosticSource {
+  LinuxProjectActivityMonitor({
+    ProcFilesystemReader? procReader,
+    ProcessInspector? processInspector,
+    Future<String> Function(String)? resolveDirectory,
+  }) : _reader = procReader ?? LinuxProcFilesystemReader(),
+       _processInspector = processInspector ?? LinuxProcFilesystemReader(),
+       _resolveDirectory =
+           resolveDirectory ??
+           ((String path) => Directory(path).resolveSymbolicLinks());
+
+  final ProcFilesystemReader _reader;
+  final ProcessInspector _processInspector;
+  final Future<String> Function(String) _resolveDirectory;
+  final Map<String, _ProjectLineageState> _lineageByExecutable =
+      <String, _ProjectLineageState>{};
+  ProjectActivityDiagnostic? _latestDiagnostic;
+  static const int _lineageRetentionScans = 8;
+  static const int _maxTrackedProjects = 8;
+  static const int _maxTrackedProcesses = 2048;
+  static const int _maxLineageRootsPerProcess = 64;
+
+  @override
+  ProjectActivityDiagnostic? get latestDiagnostic => _latestDiagnostic;
+
+  ProjectActivityDiagnostic _diagnostic(
+    String code,
+    ProjectActivityState classification,
+  ) {
+    return switch (code) {
+      'DIAG-01' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Project executable is running; restoration is disabled.',
+        evidence: const <String>['Verified matching project executable.'],
+        nextAction: 'Close the project program or debugger before restoring.',
+      ),
+      'DIAG-02' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Process inspection is unavailable.',
+        evidence: const <String>[
+          'Required Linux process evidence could not be read.',
+        ],
+        uncertaintyReason: 'Linux process evidence could not be read.',
+        nextAction: 'Retry when process inspection is available.',
+      ),
+      'DIAG-03' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Some process evidence is inaccessible. PiD cannot establish whether the selected project is active.',
+        evidence: const <String>[
+          'Linux restricted access to one or more process observations.',
+        ],
+        uncertaintyReason: "The available evidence cannot establish the selected project's activity status.",
+        nextAction: 'No action required. Restoration remains unavailable until project inactivity can be verified.',
+      ),
+      'DIAG-04' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'A process disappeared during inspection.',
+        evidence: const <String>[
+          'A process changed while its evidence was being read.',
+        ],
+        uncertaintyReason: 'The process snapshot was incomplete.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-05' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'A PID changed identity during inspection.',
+        evidence: const <String>['The process start identity changed.'],
+        uncertaintyReason: 'PID reuse prevents a safe process match.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-06' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'A Linux process record was malformed.',
+        evidence: const <String>['A process record could not be parsed.'],
+        uncertaintyReason: 'The process identity could not be verified.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-07' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Executable evidence is missing.',
+        evidence: const <String>['A process executable could not be verified.'],
+        uncertaintyReason: 'The process executable could not be verified.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-08' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Command-line evidence is missing.',
+        evidence: const <String>[
+          'A complete process snapshot was unavailable.',
+        ],
+        uncertaintyReason: 'The process snapshot is incomplete.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-09' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Process observations contradicted each other.',
+        evidence: const <String>[
+          'Repeated process identity observations did not match.',
+        ],
+        uncertaintyReason: 'The process changed during inspection.',
+        nextAction: 'Retry activity inspection.',
+      ),
+      'DIAG-10' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'No project executable was verified.',
+        evidence: const <String>[
+          'Process scan completed without a verified project executable.',
+        ],
+        uncertaintyReason:
+            'Process evidence cannot establish current workspace status.',
+        nextAction: 'Verify the workspace state before restoring.',
+      ),
+      'DIAG-11' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'Current VS Code workspace status is unavailable.',
+        evidence: const <String>[
+          'VS Code is running, but current workspace state is unavailable.',
+        ],
+        uncertaintyReason:
+            'Process arguments do not prove which workspace is currently open.',
+        nextAction:
+            'Verify that the project workspace is closed before restoring.',
+      ),
+      _ => throw ArgumentError.value(code, 'code', 'Unknown diagnostic code'),
+    };
+  }
+
+  ProjectActivityState _complete(
+    String code,
+    ProjectActivityState classification,
+  ) {
+    _latestDiagnostic = _diagnostic(code, classification);
+    return classification;
+  }
+
+  String _diagnosticCodeForFailure(LinuxProcInspectionFailureKind kind) =>
+      switch (kind) {
+        LinuxProcInspectionFailureKind.processDisappeared => 'DIAG-04',
+        LinuxProcInspectionFailureKind.malformedRecord => 'DIAG-06',
+        LinuxProcInspectionFailureKind.permissionDenied => 'DIAG-03',
+        LinuxProcInspectionFailureKind.pidReused => 'DIAG-05',
+        LinuxProcInspectionFailureKind.missingExecutable => 'DIAG-07',
+        LinuxProcInspectionFailureKind.missingCommandLine => 'DIAG-08',
+        LinuxProcInspectionFailureKind.contradictoryObservations => 'DIAG-09',
+        LinuxProcInspectionFailureKind.debuggerEvidenceUnavailable => 'DIAG-02',
+        LinuxProcInspectionFailureKind.unavailable => 'DIAG-02',
+      };
+
+  void _pruneLineage(_ProjectLineageState state, int generation) {
+    final Set<_LinuxProcessIdentity> expired = state.lastSeenGeneration.entries
+        .where(
+          (MapEntry<_LinuxProcessIdentity, int> entry) =>
+              generation - entry.value > _lineageRetentionScans,
+        )
+        .map((MapEntry<_LinuxProcessIdentity, int> entry) => entry.key)
+        .toSet();
+    for (final _LinuxProcessIdentity identity in expired) {
+      state.lastSeenGeneration.remove(identity);
+      state.rootsByProcess.remove(identity);
+      state.parentPidByProcess.remove(identity);
+      state.parentIdentityByProcess.remove(identity);
+      state.knownIdentityByPid.remove(identity.pid);
+      state.knownPidGeneration.remove(identity.pid);
+    }
+    for (final Set<_LinuxProcessIdentity> roots
+        in state.rootsByProcess.values) {
+      roots.removeAll(expired);
+    }
+    final List<_LinuxProcessIdentity> tracked =
+        state.lastSeenGeneration.keys.toList()..sort(
+          (_LinuxProcessIdentity left, _LinuxProcessIdentity right) => state
+              .lastSeenGeneration[left]!
+              .compareTo(state.lastSeenGeneration[right]!),
+        );
+    if (tracked.length > _maxTrackedProcesses) {
+      final Set<_LinuxProcessIdentity> excess = tracked
+          .take(tracked.length - _maxTrackedProcesses)
+          .toSet();
+      for (final _LinuxProcessIdentity identity in excess) {
+        state.lastSeenGeneration.remove(identity);
+        state.rootsByProcess.remove(identity);
+        state.parentPidByProcess.remove(identity);
+        state.parentIdentityByProcess.remove(identity);
+        if (state.knownIdentityByPid[identity.pid] == identity) {
+          state.knownIdentityByPid.remove(identity.pid);
+          state.knownPidGeneration.remove(identity.pid);
+        }
+      }
+      for (final Set<_LinuxProcessIdentity> roots
+          in state.rootsByProcess.values) {
+        roots.removeAll(excess);
+      }
+    }
+  }
+
+  Set<_LinuxProcessIdentity> _recordLineage(
+    _ProjectLineageState state,
+    int inspection,
+    List<LinuxProcessSnapshot> processes,
+    String projectExecutable,
+  ) {
+    if (inspection < state.latestCommittedInspection) {
+      return <_LinuxProcessIdentity>{
+        for (final LinuxProcessSnapshot process in processes)
+          if ((state.rootsByProcess[_LinuxProcessIdentity(
+                    process.stat.pid,
+                    process.stat.startTimeTicks,
+                  )] ??
+                  const <_LinuxProcessIdentity>{})
+              .isNotEmpty)
+            _LinuxProcessIdentity(
+              process.stat.pid,
+              process.stat.startTimeTicks,
+            ),
+      };
+    }
+    state.latestCommittedInspection = inspection;
+    state.generation++;
+    final int generation = state.generation;
+    _pruneLineage(state, generation);
+
+    final Map<int, _LinuxProcessIdentity> identitiesByPid =
+        <int, _LinuxProcessIdentity>{
+          for (final LinuxProcessSnapshot process in processes)
+            process.stat.pid: _LinuxProcessIdentity(
+              process.stat.pid,
+              process.stat.startTimeTicks,
+            ),
+        };
+    final Set<int> reusedPids = <int>{};
+    final Set<_LinuxProcessIdentity> invalidated = <_LinuxProcessIdentity>{};
+    for (final MapEntry<int, _LinuxProcessIdentity> entry
+        in identitiesByPid.entries) {
+      final _LinuxProcessIdentity? previous =
+          state.knownIdentityByPid[entry.key];
+      final int? previousGeneration = state.knownPidGeneration[entry.key];
+      if (previous != null &&
+          previous != entry.value &&
+          previousGeneration != null &&
+          generation - previousGeneration <= _lineageRetentionScans) {
+        reusedPids.add(entry.key);
+        invalidated.add(previous);
+      }
+      state.knownIdentityByPid[entry.key] = entry.value;
+      state.knownPidGeneration[entry.key] = generation;
+    }
+    for (final _LinuxProcessIdentity identity in invalidated) {
+      state.rootsByProcess.remove(identity);
+      state.parentPidByProcess.remove(identity);
+      state.parentIdentityByProcess.remove(identity);
+      state.lastSeenGeneration.remove(identity);
+    }
+    for (final Set<_LinuxProcessIdentity> roots
+        in state.rootsByProcess.values) {
+      roots.removeAll(invalidated);
+    }
+
+    final Set<_LinuxProcessIdentity> unstable = <_LinuxProcessIdentity>{};
+    for (final LinuxProcessSnapshot process in processes) {
+      final _LinuxProcessIdentity identity = identitiesByPid[process.stat.pid]!;
+      final int? previousParentPid = state.parentPidByProcess[identity];
+      final _LinuxProcessIdentity? previousParentIdentity =
+          state.parentIdentityByProcess[identity];
+      bool stableRelation = process.parentPidStable;
+      if (previousParentPid != null &&
+          previousParentPid != process.stat.parentPid) {
+        final bool oldParentStillSame =
+            previousParentIdentity != null &&
+            identitiesByPid[previousParentPid] == previousParentIdentity;
+        if (oldParentStillSame || reusedPids.contains(previousParentPid)) {
+          stableRelation = false;
+        }
+      }
+      if (reusedPids.contains(process.stat.parentPid)) {
+        stableRelation = false;
+      }
+      if (!stableRelation) {
+        unstable.add(identity);
+        state.rootsByProcess.remove(identity);
+      } else {
+        state.rootsByProcess.putIfAbsent(
+          identity,
+          () => <_LinuxProcessIdentity>{},
+        );
+      }
+      state.lastSeenGeneration[identity] = generation;
+    }
+
+    for (final LinuxProcessSnapshot process in processes) {
+      final _LinuxProcessIdentity identity = identitiesByPid[process.stat.pid]!;
+      if (p.posix.normalize(_stripDeleted(process.executable)) ==
+          projectExecutable) {
+        state.rootsByProcess
+            .putIfAbsent(identity, () => <_LinuxProcessIdentity>{})
+            .add(identity);
+      }
+    }
+    for (int pass = 0; pass < processes.length; pass++) {
+      bool changed = false;
+      for (final LinuxProcessSnapshot process in processes) {
+        final _LinuxProcessIdentity identity =
+            identitiesByPid[process.stat.pid]!;
+        if (unstable.contains(identity)) continue;
+        final int parentPid = process.stat.parentPid;
+        final _LinuxProcessIdentity? parentIdentity =
+            identitiesByPid[parentPid];
+        if (parentIdentity == null || reusedPids.contains(parentPid)) continue;
+        final Set<_LinuxProcessIdentity> parentRoots =
+            state.rootsByProcess[parentIdentity] ??
+            const <_LinuxProcessIdentity>{};
+        if (parentRoots.isEmpty) continue;
+        final Set<_LinuxProcessIdentity> processRoots = state.rootsByProcess
+            .putIfAbsent(identity, () => <_LinuxProcessIdentity>{});
+        for (final _LinuxProcessIdentity root in parentRoots) {
+          if (processRoots.length >= _maxLineageRootsPerProcess) break;
+          if (processRoots.add(root)) changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    for (final LinuxProcessSnapshot process in processes) {
+      final _LinuxProcessIdentity identity = identitiesByPid[process.stat.pid]!;
+      if (!process.parentPidStable) continue;
+      state.parentPidByProcess[identity] = process.stat.parentPid;
+      final _LinuxProcessIdentity? parentIdentity =
+          identitiesByPid[process.stat.parentPid];
+      if (parentIdentity != null) {
+        state.parentIdentityByProcess[identity] = parentIdentity;
+      } else if (!state.parentIdentityByProcess.containsKey(identity)) {
+        state.parentIdentityByProcess[identity] = null;
+      }
+    }
+    return <_LinuxProcessIdentity>{
+      for (final LinuxProcessSnapshot process in processes)
+        if ((state.rootsByProcess[identitiesByPid[process.stat.pid]] ??
+                const <_LinuxProcessIdentity>{})
+            .isNotEmpty)
+          identitiesByPid[process.stat.pid]!,
+    };
+  }
+
+  String _stripDeleted(String executable) => executable.endsWith(' (deleted)')
+      ? executable.substring(0, executable.length - ' (deleted)'.length)
+      : executable;
+
+  _ProjectLineageState _lineageFor(String projectExecutable) {
+    _ProjectLineageState? state = _lineageByExecutable[projectExecutable];
+    if (state != null) return state;
+    if (_lineageByExecutable.length >= _maxTrackedProjects) {
+      _lineageByExecutable.remove(_lineageByExecutable.keys.first);
+    }
+    state = _ProjectLineageState();
+    _lineageByExecutable[projectExecutable] = state;
+    return state;
+  }
+
+  String _diagnosticCodeForFileSystemError(
+    FileSystemException error, {
+    required bool processEntry,
+  }) {
+    final String message = '${error.message} ${error.osError?.message ?? ''}'
+        .toLowerCase();
+    if (error.osError?.errorCode == 13 ||
+        message.contains('permission denied')) {
+      return 'DIAG-03';
+    }
+    if (processEntry &&
+        (error.osError?.errorCode == 2 ||
+            message.contains('no such file') ||
+            message.contains('does not exist'))) {
+      return 'DIAG-04';
+    }
+    return 'DIAG-02';
+  }
+
+  @override
+  Future<ProjectActivityState> inspect(Project project) async {
+    _latestDiagnostic = null;
+    if (project.name.isEmpty ||
+        project.name == '.' ||
+        project.name == '..' ||
+        p.posix.basename(project.name) != project.name) {
+      developer.log('Linux activity inspection received an invalid project.');
+      return _complete('DIAG-02', ProjectActivityState.unknown);
+    }
+    final String projectDirectory;
+    final List<int> pids;
+    try {
+      projectDirectory = await _resolveDirectory(
+        project.directory.absolute.path,
+      );
+      if (!p.posix.isAbsolute(projectDirectory)) {
+        developer.log('Linux activity inspection received a relative path.');
+        return _complete('DIAG-02', ProjectActivityState.unknown);
+      }
+      pids = await _processInspector.listPids();
+    } on FileSystemException catch (error) {
+      final String code = _diagnosticCodeForFileSystemError(
+        error,
+        processEntry: false,
+      );
+      developer.log('Linux activity inspection could not start ($code).');
+      return _complete(code, ProjectActivityState.unknown);
+    }
+
+    final String projectExecutable = p.posix.normalize(
+      p.posix.join(projectDirectory, project.name),
+    );
+    final _ProjectLineageState lineage = _lineageFor(projectExecutable);
+    final int inspection = ++lineage.nextInspection;
+    final LinuxProcProcessInspector inspector = LinuxProcProcessInspector(
+      _reader,
+    );
+    String? failureCode;
+    bool vscodeRunning = false;
+    final List<LinuxProcessSnapshot> snapshots = <LinuxProcessSnapshot>[];
+    bool directActivity = false;
+    for (final int pid in pids) {
+      try {
+        final LinuxProcessSnapshot process = await inspector.inspect(pid);
+        snapshots.add(process);
+        if (process.debuggerFailure != null) {
+          failureCode ??= _diagnosticCodeForFailure(process.debuggerFailure!);
+        }
+        final String executable = _stripDeleted(process.executable);
+        final String executableName = p.posix
+            .basename(executable)
+            .toLowerCase();
+        if (executableName == 'code' || executableName == 'code-insiders') {
+          vscodeRunning = true;
+        }
+        if (p.posix.normalize(executable) == projectExecutable) {
+          directActivity = true;
+        }
+        if (process.tracerPid != null && process.tracerPid! > 0) {
+          if (process.tracerPid == process.stat.pid) {
+            failureCode ??= 'DIAG-09';
+          }
+        }
+      } on LinuxProcInspectionException catch (error) {
+        failureCode ??= _diagnosticCodeForFailure(error.kind);
+      } on FileSystemException catch (error) {
+        failureCode ??= _diagnosticCodeForFileSystemError(
+          error,
+          processEntry: true,
+        );
+      } on FormatException {
+        failureCode ??= 'DIAG-06';
+      }
+    }
+    final Map<int, LinuxProcessSnapshot> snapshotsByPid =
+        <int, LinuxProcessSnapshot>{
+          for (final LinuxProcessSnapshot snapshot in snapshots)
+            snapshot.stat.pid: snapshot,
+        };
+    for (final LinuxProcessSnapshot process in snapshots) {
+      final int? tracerPid = process.tracerPid;
+      if (tracerPid == null || tracerPid <= 0) continue;
+      final LinuxProcessSnapshot? tracer = snapshotsByPid[tracerPid];
+      if (tracer == null ||
+          tracer.stat.startTimeTicks != process.tracerStartTimeTicks) {
+        failureCode ??= 'DIAG-04';
+      }
+    }
+    final Set<_LinuxProcessIdentity> relevantProcesses = _recordLineage(
+      lineage,
+      inspection,
+      snapshots,
+      projectExecutable,
+    );
+    if (directActivity || relevantProcesses.isNotEmpty) {
+      return _complete('DIAG-01', ProjectActivityState.active);
+    }
+    if (failureCode != null) {
+      developer.log(
+        'Linux activity inspection encountered incomplete evidence ($failureCode).',
+      );
+      return _complete(failureCode, ProjectActivityState.unknown);
+    }
+    if (vscodeRunning) {
+      return _complete('DIAG-11', ProjectActivityState.unknown);
+    }
+    return _complete('DIAG-10', ProjectActivityState.unknown);
+  }
 }
 
 class WindowsProjectActivityMonitor implements ProjectActivityMonitor {

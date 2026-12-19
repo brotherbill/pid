@@ -83,9 +83,34 @@ class BlockingProjectStore extends ProjectStore {
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project) prepareStagedProject,
+    bool allowUnknown = false,
   }) {
     started.complete();
     return result.future;
+  }
+}
+
+class RecordingRestoreProjectStore extends ProjectStore {
+  RecordingRestoreProjectStore(
+    super.repositoryRoot, {
+    required ProjectActivityMonitor activityMonitor,
+    required this.restoredProject,
+  }) : super(activityMonitor: activityMonitor);
+
+  final Project restoredProject;
+  int restoreCalls = 0;
+  bool allowedUnknown = false;
+
+  @override
+  Future<Project> restoreDefinitiveSandbox(
+    Lesson lesson, {
+    required Future<void> Function(Project) prepareStagedProject,
+    bool allowUnknown = false,
+  }) async {
+    restoreCalls++;
+    allowedUnknown = allowUnknown;
+    await prepareStagedProject(restoredProject);
+    return restoredProject;
   }
 }
 
@@ -184,7 +209,7 @@ void main() {
   });
 
   test(
-    'restore eligibility requires inactive definitive ready project',
+    'restore eligibility permits unknown definitive project request',
     () async {
       final PidController controller = controllerFor(store);
       controller.selectedProjectActivity = ProjectActivityState.inactive;
@@ -194,7 +219,7 @@ void main() {
       controller.selectedProjectActivity = ProjectActivityState.active;
       expect(controller.canRestoreOriginal, isFalse);
       controller.selectedProjectActivity = ProjectActivityState.unknown;
-      expect(controller.canRestoreOriginal, isFalse);
+      expect(controller.canRestoreOriginal, isTrue);
       controller.selectedProjectActivity = ProjectActivityState.inactive;
 
       controller.selectedProject = sibling;
@@ -425,6 +450,41 @@ void main() {
     );
     expect(controller.selectedProjectActivity, ProjectActivityState.active);
   });
+
+  test('GUIDED-04..09 Original open restores before launching', () async {
+    final RecordingRestoreProjectStore recording = RecordingRestoreProjectStore(
+      fixture.path,
+      activityMonitor: activity,
+      restoredProject: definitive,
+    );
+    final PidController controller = controllerFor(recording);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+    addTearDown(controller.dispose);
+
+    await controller.launchSelectedProject();
+
+    expect(recording.restoreCalls, 1);
+    expect(vsCode.configurationCount, 1);
+    expect(vsCode.launchCount, 1);
+    expect(controller.selectedProject, definitive);
+  });
+
+  test(
+    'GUIDED-08 confirmed Active blocks Original open with exact error',
+    () async {
+      final PidController controller = controllerFor(store);
+      controller.selectedProjectActivity = ProjectActivityState.active;
+      addTearDown(controller.dispose);
+
+      await controller.launchSelectedProject();
+
+      expect(vsCode.launchCount, 0);
+      expect(
+        controller.error,
+        'Original project is not available for editing in VS Code.',
+      );
+    },
+  );
 
   test('failed restoration never launches VS Code', () async {
     activity.state = ProjectActivityState.active;

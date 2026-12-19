@@ -125,7 +125,7 @@ void main() {
           'tasks.json',
         ),
       ).exists(),
-      isTrue,
+      isFalse,
     );
 
     expect(
@@ -136,7 +136,7 @@ void main() {
           'launch.json',
         ),
       ).exists(),
-      isTrue,
+      isFalse,
     );
 
     final Project selected = controller.selectedCustomProject!;
@@ -160,12 +160,12 @@ void main() {
 
       await controller.createVariant('Experiment');
       final Project experiment = controller.selectedCustomProject!;
-      expect(experiment.name, 'Experiment');
+      expect(experiment.name, 'A_Experiment');
       expect(experiment.isOriginal, isFalse);
       expect(original.isOriginal, isTrue);
 
       await experiment.sourceFile.writeAsString('experiment edit\n');
-      await controller.createVariant('Experiment 2');
+      await controller.createVariant('Experiment2');
       expect(
         await controller.selectedCustomProject!.sourceFile.readAsString(),
         'experiment edit\n',
@@ -178,11 +178,12 @@ void main() {
     final Lesson lesson = await fixture.addLesson('c01_p001_a_hello_world');
     controller.changeTab(LessonTab.pidLessons);
     await controller.selectLesson(lesson);
+    await controller.selectProject(controller.availableProjects.first);
     final Project original = controller.selectedProject!;
     await controller.createVariant('Experiment');
     final Project variant = controller.selectedProject!;
 
-    expect(variant.name, 'Experiment');
+    expect(variant.name, 'A_Experiment');
     expect(variant.isOriginal, isFalse);
     expect(original.isOriginal, isTrue);
 
@@ -200,7 +201,7 @@ void main() {
 
     await controller.renameVariant('Renamed');
     expect(controller.selectedCustomProject?.id, one.id);
-    expect(controller.selectedCustomProject?.name, 'Renamed');
+    expect(controller.selectedCustomProject?.name, 'A_Renamed');
 
     await controller.deleteVariant();
     expect(controller.availableCustomProjects, hasLength(1));
@@ -237,19 +238,19 @@ void main() {
       vsCode: _VsCode(),
     );
     await restarted.initialize();
-    restarted.changeTab(LessonTab.myLessons);
+    await restarted.changeTab(LessonTab.myLessons);
     restarted.selectedCustomLesson = restarted.availableCustomLessons.single;
     await restarted.selectCustomLesson(restarted.selectedCustomLesson!);
 
     expect(
       restarted.availableCustomProjects.map((Project project) => project.name),
-      contains('Persistent'),
+      contains('A_Persistent'),
     );
     expect(
       restarted.availableCustomProjects
           .singleWhere((Project project) => project.id == persisted.id)
           .name,
-      'Persistent',
+      'A_Persistent',
     );
   });
 
@@ -290,31 +291,32 @@ void main() {
     },
   );
 
-  test(
-    'initialization discovers custom lessons with saved preferences',
-    () async {
-      final CustomLessonStore store = CustomLessonStore(fixture.path);
-      await store.createLesson('My Lesson', 'Program');
-      settings.lessonSort = CustomLessonSort.mostRecent;
-      settings.projectSort = CustomLessonSort.mostRecent;
-      final PidController initialized = PidController(
-        lessons: LessonRepository(fixture.path),
-        settings: settings,
-        projects: ProjectStore(fixture.path, activityMonitor: _Activity()),
-        customLessons: store,
-        vsCode: _VsCode(),
-      );
+  test('My Lessons discovery is deferred until its tab is requested', () async {
+    final CustomLessonStore store = CustomLessonStore(fixture.path);
+    await store.createLesson('My Lesson', 'Program');
+    settings.lessonSort = CustomLessonSort.mostRecent;
+    settings.projectSort = CustomLessonSort.mostRecent;
+    final PidController initialized = PidController(
+      lessons: LessonRepository(fixture.path),
+      settings: settings,
+      projects: ProjectStore(fixture.path, activityMonitor: _Activity()),
+      customLessons: store,
+      vsCode: _VsCode(),
+    );
 
-      await initialized.initialize();
+    await initialized.initialize();
 
-      expect(initialized.customLessonSort, CustomLessonSort.mostRecent);
-      expect(initialized.customProjectSort, CustomLessonSort.mostRecent);
-      expect(initialized.selectedCustomLesson?.name, 'My Lesson');
-      expect(initialized.selectedCustomProject?.name, 'Program');
-    },
-  );
+    expect(initialized.customLessonSort, CustomLessonSort.mostRecent);
+    expect(initialized.customProjectSort, CustomLessonSort.mostRecent);
+    expect(initialized.availableCustomLessons, isEmpty);
 
-  testWidgets('My Lessons exposes two panes and confirmed delete actions', (
+    await initialized.changeTab(LessonTab.myLessons);
+
+    expect(initialized.selectedCustomLesson?.name, 'My Lesson');
+    expect(initialized.selectedCustomProject?.name, 'Program');
+  });
+
+  testWidgets('My Lessons exposes two panes and protects Original actions', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -335,7 +337,19 @@ void main() {
     expect(find.text('Original'), findsOneWidget);
     expect(find.text('New Lesson'), findsOneWidget);
     expect(find.text('Delete Lesson'), findsOneWidget);
-    expect(find.byTooltip('Delete Variant'), findsOneWidget);
+    expect(find.byTooltip('Rename Variant'), findsNothing);
+    final Finder delete = find.byTooltip(
+      'Delete Program Variant\nDelete Original',
+    );
+    expect(delete, findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.ancestor(of: delete, matching: find.byType(IconButton)),
+          )
+          .onPressed,
+      isNull,
+    );
     expect(find.text('Save Project As...'), findsNothing);
 
     await tester.tap(find.text('Delete Lesson'));
@@ -348,10 +362,6 @@ void main() {
       hasLength(1),
     );
 
-    final IconButton deleteVariant = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.delete_outline).last,
-    );
-    expect(deleteVariant.onPressed, isNull);
     final CustomLesson persisted = (await tester.runAsync(
       controller.customLessons.discoverLessons,
     ))!.single;
@@ -372,7 +382,7 @@ void main() {
         (await tester.runAsync(
           () => controller.customLessons.createVariant(
             index == 1 ? lesson.projects.single : variants.last,
-            'Variant $index',
+            'Variant$index',
           ),
         ))!,
       );
@@ -391,7 +401,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final String selectedName = controller.selectedCustomProject!.name;
+    final String selectedName = controller.selectedCustomProject!.displayName;
     final ListTile selectedTile = tester.widget<ListTile>(
       find.widgetWithText(ListTile, selectedName),
     );

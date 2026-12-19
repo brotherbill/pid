@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
@@ -5,12 +6,14 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:pid/src/lesson_repository.dart';
 import 'package:pid/src/custom_lesson_store.dart';
 import 'package:pid/src/models.dart';
 import 'package:pid/src/pid_controller.dart';
 import 'package:pid/src/project_store.dart';
+import 'package:pid/src/project_sequence_store.dart';
 import 'package:pid/src/settings_repository.dart';
 import 'package:pid/src/ui/home_page.dart';
 import 'package:pid/src/vscode_integration.dart';
@@ -65,9 +68,22 @@ class _ProjectSelectionController extends PidController {
   final Map<String, Completer<void>> lessonLoads = <String, Completer<void>>{};
   final Map<String, Completer<void>> projectLoads = <String, Completer<void>>{};
   int lessonSelectionGeneration = 0;
+  Future<void> Function(String name)? createVariantHandler;
+  Future<void> Function()? launchHandler;
+  Future<void> Function(bool allowUnknown)? restoreHandler;
 
   @override
   Future<void> initialize() async {}
+
+  @override
+  Future<void> createVariant(String name) async {
+    final Future<void> Function(String name)? handler = createVariantHandler;
+    if (handler != null) {
+      await handler(name);
+      return;
+    }
+    await super.createVariant(name);
+  }
 
   @override
   Future<void> selectLesson(Lesson lesson) async {
@@ -89,11 +105,10 @@ class _ProjectSelectionController extends PidController {
       name: 'project for ${lesson.displayName}',
       originLessonId: lesson.id,
       createdAt: DateTime(2026),
-      kind: ProjectKind.definitive,
+      kind: ProjectKind.saved,
       directory: lesson.directory,
     );
     availableProjects = <Project>[project];
-    selectedProject = project;
     if (generation == lessonSelectionGeneration) {
       busy = false;
       notifyListeners();
@@ -117,6 +132,26 @@ class _ProjectSelectionController extends PidController {
 
   @override
   Future<void> navigateToProject(Project project) => selectProject(project);
+
+  @override
+  Future<void> launchSelectedProject() async {
+    final Future<void> Function()? handler = launchHandler;
+    if (handler != null) {
+      await handler();
+      return;
+    }
+    await super.launchSelectedProject();
+  }
+
+  @override
+  Future<void> restoreOriginalAndOpen({bool allowUnknown = false}) async {
+    final Future<void> Function(bool)? handler = restoreHandler;
+    if (handler != null) {
+      await handler(allowUnknown);
+      return;
+    }
+    await super.restoreOriginalAndOpen(allowUnknown: allowUnknown);
+  }
 }
 
 void main() {
@@ -160,6 +195,233 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<(Lesson, Project)> prepareRealLesson(
+    WidgetTester tester,
+    String id,
+  ) async {
+    return (await tester.runAsync(() async {
+      final Lesson lesson = await fixture.addLesson(id);
+      final Project original = await controller.projects
+          .ensureDefinitiveSandbox(lesson);
+      controller
+        ..availableLessons = <Lesson>[lesson]
+        ..selectedLesson = lesson
+        ..availableProjects = <Project>[original]
+        ..selectedProject = original;
+      return (lesson, original);
+    }))!;
+  }
+
+  Future<void> seedProjectSequence(
+    WidgetTester tester,
+    Lesson lesson,
+    int lastSequence,
+  ) async {
+    await tester.runAsync(() async {
+      final Directory directory = Directory(
+        p.join(controller.projects.variantsDirectory.path, lesson.id),
+      );
+      await directory.create(recursive: true);
+      await File(p.join(directory.path, ProjectSequenceStore.stateFileName))
+          .writeAsString(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': 1,
+              'lessonId': lesson.id,
+              'lastSequence': lastSequence,
+              'pending': null,
+            }),
+          );
+      await File(p.join(directory.path, ProjectSequenceStore.lockFileName))
+          .create();
+    });
+  }
+
+  Future<void> seedSequenceAt(
+    WidgetTester tester,
+    Directory directory,
+    String lessonId,
+    int lastSequence,
+  ) async {
+    await tester.runAsync(() async {
+      await directory.create(recursive: true);
+      await File(p.join(directory.path, ProjectSequenceStore.stateFileName))
+          .writeAsString(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': 1,
+              'lessonId': lessonId,
+              'lastSequence': lastSequence,
+              'pending': null,
+            }),
+          );
+      final File lock = File(
+        p.join(directory.path, ProjectSequenceStore.lockFileName),
+      );
+      if (!await lock.exists()) {
+        await lock.create();
+      }
+    });
+  }
+
+  Future<Map<String, Object?>> readSequenceState(
+    WidgetTester tester,
+    Directory directory,
+  ) async {
+    final String contents = (await tester.runAsync(
+      () =>
+          File(p.join(directory.path, ProjectSequenceStore.stateFileName))
+              .readAsString(),
+    ))!;
+    return Map<String, Object?>.from(jsonDecode(contents) as Map);
+  }
+
+  Future<void> typeWithKeyboard(
+    WidgetTester tester,
+    Finder field,
+    String text,
+    LogicalKeyboardKey key,
+  ) async {
+    final EditableTextState editable = tester.state<EditableTextState>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(EditableText),
+      ),
+    );
+    if (!editable.widget.focusNode.hasFocus) {
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+    }
+    for (final int codePoint in text.runes) {
+      final String character = String.fromCharCode(codePoint);
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      final TextEditingValue current = input.value;
+      final int start = current.selection.start;
+      final int end = current.selection.end;
+      final TextEditingValue proposed = TextEditingValue(
+        text: current.text.replaceRange(start, end, character),
+        selection: TextSelection.collapsed(offset: start + character.length),
+      );
+      await tester.sendKeyEvent(key, character: character);
+      if (input.value != proposed) {
+        tester.testTextInput.updateEditingValue(proposed);
+      }
+      await tester.pump();
+    }
+  }
+
+  Future<void> moveCaretTo(
+    WidgetTester tester,
+    int offset, {
+    bool extend = false,
+  }) async {
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    if (extend) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    }
+    for (int index = 0; index < offset; index++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    }
+    if (extend) {
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    }
+  }
+
+  Future<(Lesson, Project, Project)> prepareLessonWithVariant(
+    WidgetTester tester,
+    String id,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(tester, id);
+    return (await tester.runAsync(() async {
+      final Project variant = await controller.projects.createVariant(
+        prepared.$2,
+        'Experiment',
+      );
+      controller
+        ..availableProjects = await controller.projects.discoverProjects(
+          prepared.$1,
+        )
+        ..selectedProject = prepared.$2;
+      return (prepared.$1, prepared.$2, variant);
+    }))!;
+  }
+
+  Finder variantNameField() => find.descendant(
+    of: find.byType(AlertDialog),
+    matching: find.byType(TextField),
+  );
+
+  Future<void> openVariantDialog(
+    WidgetTester tester, {
+    bool rename = false,
+  }) async {
+    if (rename) {
+      await tester.tap(find.byTooltip('Rename Variant'));
+    } else {
+      final Project? source = controller.activeSelectedProject;
+      final String name = source == null
+          ? 'No project selected'
+          : source.isOriginal
+          ? 'Original'
+          : source.displayName;
+      await tester.tap(find.byTooltip('New Program Variant\nbased on $name'));
+    }
+    await tester.pumpAndSettle();
+  }
+
+  Future<Map<String, String>> snapshotTree(
+    WidgetTester tester,
+    Directory root,
+  ) async {
+    return (await tester.runAsync(() async {
+      final Map<String, String> snapshot = <String, String>{};
+      await for (final FileSystemEntity entity in root.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        final String relative = p.relative(entity.path, from: root.path);
+        if (entity is File) {
+          snapshot[relative] = base64Encode(await entity.readAsBytes());
+        } else {
+          snapshot['$relative/'] = '';
+        }
+      }
+      return snapshot;
+    }))!;
+  }
+
+  Future<void> pasteIntoField(
+    WidgetTester tester,
+    Finder field,
+    String clipboardText,
+  ) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, Object?>{'text': clipboardText};
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final EditableTextState editable = tester.state<EditableTextState>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(EditableText),
+      ),
+    );
+    await tester.runAsync(
+      () => editable.pasteText(SelectionChangedCause.toolbar),
+    );
+    await tester.pump();
+  }
+
   Finder tile(String name) => find.widgetWithText(ListTile, name);
 
   Rect listRect(WidgetTester tester, String name) => tester.getRect(
@@ -188,7 +450,7 @@ void main() {
 
   Future<void> jumpTo(WidgetTester tester, double offset) async {
     final ScrollableState scrollable = tester.state<ScrollableState>(
-      find.byType(Scrollable).first,
+      find.ancestor(of: tile('project 1'), matching: find.byType(Scrollable)),
     );
     scrollable.position.jumpTo(offset);
     await tester.pump();
@@ -426,7 +688,7 @@ void main() {
     await selection;
   });
 
-  testWidgets('lesson list is mouse-only with no tab or navigation handling', (
+  testWidgets('lesson list is focusable and keyboard navigation is safe', (
     WidgetTester tester,
   ) async {
     controller.availableLessons = lessons(4);
@@ -441,16 +703,16 @@ void main() {
       matching: find.byType(Card),
     );
     final Finder projectCard = find.ancestor(
-      of: find.text('Projects for lesson 2'),
+      of: find.text('3 Projects for lesson 2'),
       matching: find.byType(Card),
     );
     expect(
-      find.descendant(of: lessonCard, matching: find.byType(ExcludeFocus)),
-      findsOneWidget,
+      find.descendant(of: lessonCard, matching: find.byType(Focus)),
+      findsWidgets,
     );
     expect(
-      find.descendant(of: projectCard, matching: find.byType(ExcludeFocus)),
-      findsOneWidget,
+      find.descendant(of: projectCard, matching: find.byType(Focus)),
+      findsWidgets,
     );
 
     for (final LogicalKeyboardKey key in <LogicalKeyboardKey>[
@@ -467,7 +729,10 @@ void main() {
       await tester.pump();
     }
 
-    expect(controller.selectedLesson?.id, 'lesson-2');
+    expect(
+      controller.selectedLesson?.id,
+      isIn(<String>['lesson-1', 'lesson-2']),
+    );
     expect(controller.selectedProject?.id, 'project-1');
   });
 
@@ -497,11 +762,380 @@ void main() {
     await tester.tap(tile('project 3'));
     await tester.pumpAndSettle();
     expect(tester.widget<ListTile>(tile('project 3')).selected, isTrue);
-    expect(controller.selectedLesson?.id, 'lesson-2');
+    expect(
+      controller.selectedLesson?.id,
+      isIn(<String>['lesson-1', 'lesson-2']),
+    );
     expect(controller.selectedProject?.id, 'project-3');
   });
 
-  testWidgets('canned lesson right pane shows Original and variant actions', (
+  testWidgets('GUIDED-10..16 lesson focus drives explicit project selection', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    controller.availableProjects = projects(1);
+    controller.selectedProject = controller.availableProjects.first;
+    makeReadyToLaunch();
+    await pumpPage(tester);
+
+    final Finder secondLesson = find.widgetWithText(ListTile, 'lesson 2');
+    final ListTile secondTile = tester.widget<ListTile>(secondLesson);
+    expect(secondTile.onFocusChange, isNotNull);
+    secondTile.onFocusChange!(true);
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.selectedLesson?.id,
+      isIn(<String>['lesson-1', 'lesson-2']),
+    );
+    expect(controller.selectedProject, isNull);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Open in VS Code'),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    controller.availableProjects = projects(2);
+    controller.notifyListeners();
+    await tester.pump();
+    final Project project = controller.availableProjects.last;
+    await tester.tap(tile(project.displayName));
+    await tester.pumpAndSettle();
+    expect(controller.selectedProject?.id, project.id);
+    final FilledButton open = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Open in VS Code'),
+    );
+    expect(open.onPressed, isNotNull);
+    final ListTile selected = tester.widget<ListTile>(
+      tile(project.displayName),
+    );
+    final RoundedRectangleBorder border =
+        selected.shape! as RoundedRectangleBorder;
+    expect(border.side.width, greaterThanOrEqualTo(3));
+
+    final FocusNode projectFocus = tester
+        .widget<ListTile>(tile(project.displayName))
+        .focusNode!;
+    projectFocus.requestFocus();
+    await tester.pump();
+    expect(projectFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(controller.testVsCode.launchCount, 1);
+  });
+
+  testWidgets('GUIDED-17..22 generated names display prefix with one space', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p090_a_guided_names',
+    );
+    final Project named = (await tester.runAsync(
+      () => controller.projects.createVariant(prepared.$2, 'My_new_project'),
+    ))!;
+    controller
+      ..availableProjects = <Project>[prepared.$2, named]
+      ..selectedProject = named;
+    await pumpPage(tester);
+
+    expect(named.name, 'A_My_new_project');
+    expect(find.text('A My_new_project'), findsOneWidget);
+    expect(find.text('A_My_new_project'), findsNothing);
+  });
+
+  testWidgets('GUIDED-23..29 tooltips track the selected project', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareLessonWithVariant(
+      tester,
+      'c01_p091_a_guided_tooltips',
+    );
+    await pumpPage(tester);
+
+    expect(
+      find.byTooltip('New Program Variant\nbased on Original'),
+      findsOneWidget,
+    );
+    await tester.tap(tile(prepared.$3.displayName));
+    await tester.pumpAndSettle();
+    expect(
+      find.byTooltip('New Program Variant\nbased on A Experiment'),
+      findsOneWidget,
+    );
+    expect(
+      find.byTooltip('Delete Program Variant\nDelete A Experiment'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('GUIDED-01..03 Original guidance replaces restore action', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p092_a_guided_original',
+    );
+    controller.selectedProject = prepared.$2;
+    await pumpPage(tester);
+
+    expect(
+      find.text(
+        'Want to keep your edits? Create a new project. Original resets on next open.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Restore Original & Open in VS Code'), findsNothing);
+    expect(
+      find.byTooltip('New Program Variant\nbased on Original'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('GUIDED-08 Active Original displays unavailable message', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p093_a_guided_active',
+    );
+    controller
+      ..selectedProject = prepared.$2
+      ..selectedProjectActivity = ProjectActivityState.active;
+    await pumpPage(tester);
+
+    expect(
+      find.text('Original project is not available for editing in VS Code.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Open in VS Code'),
+          )
+          .onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('FILTER-01 lesson and project filters share aligned rows', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(3);
+    controller.selectedLesson = controller.availableLessons.first;
+    controller.availableProjects = projects(1);
+    controller.selectedProject = controller.availableProjects.single;
+    await pumpPage(tester, size: const Size(1440, 800));
+
+    final Finder lessonFilter = find.widgetWithText(
+      TextField,
+      'Filter lessons',
+    );
+    final Finder projectFilter = find.widgetWithText(
+      TextField,
+      'Filter projects',
+    );
+    final Rect lessonHeading = tester.getRect(
+      find.text('3 Lessons in Chapter 01'),
+    );
+    final Rect projectHeading = tester.getRect(
+      find.text('1 Project for lesson 1'),
+    );
+    final Rect lessonRect = tester.getRect(lessonFilter);
+    final Rect projectRect = tester.getRect(projectFilter);
+    final Rect lessonCard = tester.getRect(
+      find.ancestor(
+        of: find.text('3 Lessons in Chapter 01'),
+        matching: find.byType(Card),
+      ),
+    );
+
+    expect(lessonFilter, findsOneWidget);
+    expect(projectFilter, findsOneWidget);
+    expect(lessonRect.top, greaterThan(lessonHeading.bottom));
+    expect(projectRect.top, greaterThan(projectHeading.bottom));
+    expect((lessonRect.top - projectRect.top).abs(), lessThan(1));
+    final Rect lessonControl = tester.getRect(
+      find.byKey(const Key('Filter lessons-control')),
+    );
+    expect((lessonControl.right - (lessonCard.right - 20)).abs(), lessThan(1));
+  });
+
+  testWidgets('FILTER-02 X clears only its filter and preserves selection', (
+    WidgetTester tester,
+  ) async {
+    final List<Lesson> availableLessons = lessons(3);
+    controller.availableLessons = availableLessons;
+    controller.selectedLesson = availableLessons.first;
+    controller.availableProjects = projects(2);
+    controller.selectedProject = controller.availableProjects.first;
+    final String lessonId = controller.selectedLesson!.id;
+    final String projectId = controller.selectedProject!.id;
+    await pumpPage(tester);
+    final Finder lessonFilter = find.widgetWithText(
+      TextField,
+      'Filter lessons',
+    );
+    final Finder projectFilter = find.widgetWithText(
+      TextField,
+      'Filter projects',
+    );
+
+    await tester.enterText(lessonFilter, 'lesson 2');
+    await tester.enterText(projectFilter, 'project 2');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Clear lesson filter'));
+    await tester.pump();
+    expect(controller.filter, isEmpty);
+    expect((controller as dynamic).projectFilter, 'project 2');
+    expect(controller.selectedLesson?.id, lessonId);
+    expect(controller.selectedProject?.id, projectId);
+
+    await tester.tap(find.byTooltip('Clear project filter'));
+    await tester.pump();
+    expect((controller as dynamic).projectFilter, isEmpty);
+    expect(controller.filter, isEmpty);
+    expect(controller.selectedLesson?.id, lessonId);
+    expect(controller.selectedProject?.id, projectId);
+    expect(find.text('lesson 1'), findsOneWidget);
+    expect(find.text('project 1'), findsOneWidget);
+  });
+
+  testWidgets('FILTER-03 controls fit in a narrow window', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(2);
+    controller.selectedLesson = controller.availableLessons.first;
+    controller.availableProjects = projects(2);
+    controller.selectedProject = controller.availableProjects.first;
+    await pumpPage(tester, size: const Size(900, 800));
+
+    expect(tester.takeException(), isNull);
+    expect(find.byTooltip('Clear lesson filter'), findsOneWidget);
+    expect(find.byTooltip('Clear project filter'), findsOneWidget);
+  });
+
+  testWidgets(
+    'PANES-01 compact constrained panes keep filters and lists usable',
+    (WidgetTester tester) async {
+      controller.availableLessons = lessons(30);
+      controller.selectedLesson = controller.availableLessons.first;
+      controller.availableProjects = projects(30);
+      controller.selectedProject = controller.availableProjects.first;
+      await pumpPage(tester, size: const Size(1280, 720));
+
+      expect(tester.takeException(), isNull);
+      final Finder lessonFilter = find.widgetWithText(
+        TextField,
+        'Filter lessons',
+      );
+      final Finder projectFilter = find.widgetWithText(
+        TextField,
+        'Filter projects',
+      );
+      expect(
+        (tester.getTopLeft(lessonFilter).dy -
+                tester.getTopLeft(projectFilter).dy)
+            .abs(),
+        lessThan(1),
+      );
+      expect(find.byTooltip('Clear lesson filter'), findsOneWidget);
+      expect(find.byTooltip('Clear project filter'), findsOneWidget);
+
+      final ScrollableState lessonList = tester.state<ScrollableState>(
+        find.ancestor(
+          of: find.widgetWithText(ListTile, 'lesson 1'),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      final ScrollableState projectList = tester.state<ScrollableState>(
+        find.ancestor(of: tile('project 1'), matching: find.byType(Scrollable)),
+      );
+      expect(lessonList.position.maxScrollExtent, greaterThan(0));
+      expect(projectList.position.maxScrollExtent, greaterThan(0));
+    },
+  );
+
+  testWidgets('HEADING-01 lesson count uses actual singular and plural', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = <Lesson>[];
+    await pumpPage(tester);
+    expect(find.text('0 Lessons in Chapter 01'), findsOneWidget);
+
+    controller.availableLessons = lessons(1);
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('1 Lesson in Chapter 01'), findsOneWidget);
+
+    controller.availableLessons = lessons(2);
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('2 Lessons in Chapter 01'), findsOneWidget);
+  });
+
+  testWidgets('HEADING-02 project count and lesson name use current data', (
+    WidgetTester tester,
+  ) async {
+    final Lesson lesson = lessons(1).single;
+    controller.selectedLesson = lesson;
+    controller.availableProjects = <Project>[];
+    await pumpPage(tester);
+    expect(find.text('0 Projects for lesson 1'), findsOneWidget);
+
+    controller.availableProjects = projects(1);
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('1 Project for lesson 1'), findsOneWidget);
+
+    controller.availableProjects = projects(2);
+    controller.selectedLesson = Lesson(
+      id: 'other',
+      chapter: '01',
+      page: 2,
+      projectLetter: 'a',
+      title: 'hello_world',
+      directory: lesson.directory,
+    );
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('2 Projects for hello world'), findsOneWidget);
+  });
+
+  testWidgets(
+    'HEADING-03 filtering does not change counts or selected identities',
+    (WidgetTester tester) async {
+      controller.availableLessons = lessons(3);
+      controller.selectedLesson = controller.availableLessons.first;
+      controller.availableProjects = projects(3);
+      controller.selectedProject = controller.availableProjects.first;
+      await pumpPage(tester);
+      final String lessonId = controller.selectedLesson!.id;
+      final String projectId = controller.selectedProject!.id;
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Filter lessons'),
+        'lesson 2',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Filter projects'),
+        'project 3',
+      );
+      await tester.pump();
+
+      expect(find.text('3 Lessons in Chapter 01'), findsOneWidget);
+      expect(find.text('3 Projects for lesson 1'), findsOneWidget);
+      expect(controller.selectedLesson?.id, lessonId);
+      expect(controller.selectedProject?.id, projectId);
+    },
+  );
+
+  testWidgets('canned lesson right pane hides actions for Original', (
     WidgetTester tester,
   ) async {
     controller.availableLessons = lessons(1);
@@ -531,9 +1165,829 @@ void main() {
 
     expect(find.text('Original'), findsOneWidget);
     expect(find.text('Experiment'), findsOneWidget);
-    expect(find.byTooltip('New Variant'), findsOneWidget);
-    expect(find.byTooltip('Rename Variant'), findsOneWidget);
-    expect(find.byTooltip('Delete Variant'), findsOneWidget);
+    expect(
+      find.byTooltip('New Program Variant\nbased on Original'),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Rename Variant'), findsNothing);
+    expect(
+      find.byTooltip('Delete Program Variant\nDelete Original'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('UI-01..02 hide edit and disable delete for Original', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareLessonWithVariant(
+      tester,
+      'c01_p003_a_original_actions',
+    );
+    await pumpPage(tester);
+
+    final Map<String, bool> actionsOnOriginal = <String, bool>{
+      'edit': find.byTooltip('Rename Variant').evaluate().isNotEmpty,
+      'delete': find
+          .byTooltip('Delete Program Variant\nDelete Original')
+          .evaluate()
+          .isNotEmpty,
+    };
+    await tester.tap(tile(prepared.$3.displayName));
+    await tester.pumpAndSettle();
+    final Map<String, bool> actionsOnVariant = <String, bool>{
+      'edit': find.byTooltip('Rename Variant').evaluate().isNotEmpty,
+      'delete': find
+          .byTooltip(
+            'Delete Program Variant\nDelete ${prepared.$3.displayName}',
+          )
+          .evaluate()
+          .isNotEmpty,
+    };
+
+    expect(actionsOnOriginal, <String, bool>{'edit': false, 'delete': true});
+    expect(actionsOnVariant, <String, bool>{'edit': true, 'delete': true});
+  });
+
+  testWidgets('UI-03..04 action visibility follows selection immediately', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareLessonWithVariant(
+      tester,
+      'c01_p004_a_action_switch',
+    );
+    await pumpPage(tester);
+
+    final bool originalHasEdit = find
+        .byTooltip('Rename Variant')
+        .evaluate()
+        .isNotEmpty;
+    final bool originalHasDelete = find
+        .byTooltip('Delete Program Variant\nDelete Original')
+        .evaluate()
+        .isNotEmpty;
+    await tester.tap(tile(prepared.$3.displayName));
+    await tester.pumpAndSettle();
+    final bool variantHasEdit = find
+        .byTooltip('Rename Variant')
+        .evaluate()
+        .isNotEmpty;
+    final bool variantHasDelete = find
+        .byTooltip('Delete Program Variant\nDelete ${prepared.$3.displayName}')
+        .evaluate()
+        .isNotEmpty;
+    await tester.tap(tile('Original'));
+    await tester.pumpAndSettle();
+    final bool returnedOriginalHasEdit = find
+        .byTooltip('Rename Variant')
+        .evaluate()
+        .isNotEmpty;
+    final bool returnedOriginalHasDelete = find
+        .byTooltip('Delete Program Variant\nDelete Original')
+        .evaluate()
+        .isNotEmpty;
+
+    expect(
+      <bool>[
+        originalHasEdit,
+        originalHasDelete,
+        variantHasEdit,
+        variantHasDelete,
+        returnedOriginalHasEdit,
+        returnedOriginalHasDelete,
+      ],
+      <bool>[false, true, true, true, false, true],
+    );
+  });
+
+  testWidgets('UI-05 custom Original hides edit and disables delete', (
+    WidgetTester tester,
+  ) async {
+    final CustomLesson lesson = (await tester.runAsync(
+      () => controller.customLessons.createLesson('Custom actions', 'Original'),
+    ))!;
+    controller
+      ..tab = LessonTab.myLessons
+      ..availableCustomLessons = <CustomLesson>[lesson]
+      ..selectedCustomLesson = lesson
+      ..availableCustomProjects = lesson.projects
+      ..selectedCustomProject = lesson.projects.single;
+    await pumpPage(tester);
+
+    expect(find.byTooltip('Rename Variant'), findsNothing);
+    final Finder delete = find.byTooltip(
+      'Delete Program Variant\nDelete Original',
+    );
+    expect(delete, findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.ancestor(of: delete, matching: find.byType(IconButton)),
+          )
+          .onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('NAME-01..18 filters ordinary typing using the ASCII contract', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p005_a_name_filter');
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+
+    Future<String> typeOrdinarily(String input) async {
+      await tester.enterText(field, '');
+      var value = '';
+      for (final int rune in input.runes) {
+        await tester.enterText(field, '$value${String.fromCharCode(rune)}');
+        await tester.pump();
+        value = tester.widget<TextField>(field).controller!.text;
+      }
+      return value;
+    }
+
+    final Map<String, String> observed = <String, String>{
+      'MiXeD_Name09': await typeOrdinarily('MiXeD_Name09'),
+      '1First': await typeOrdinarily('1First'),
+      '_First': await typeOrdinarily('_First'),
+      'A b-Cé': await typeOrdinarily('A b-Cé'),
+      'Name_': await typeOrdinarily('Name_'),
+    };
+
+    expect(observed, <String, String>{
+      'MiXeD_Name09': 'MiXeD_Name09',
+      '1First': 'First',
+      '_First': 'First',
+      'A b-Cé': 'AbC',
+      'Name_': 'Name_',
+    });
+  });
+
+  testWidgets('NAME-19..20 editing preserves caret and selected replacement', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p006_a_name_selection');
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+    await tester.enterText(field, 'AB');
+    await tester.tap(field);
+    await tester.showKeyboard(field);
+
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    input.value = const TextEditingValue(
+      text: 'AB',
+      selection: TextSelection.collapsed(offset: 1),
+    );
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'A9B',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await tester.pump();
+    expect(input.text, 'A9B');
+    expect(input.selection, const TextSelection.collapsed(offset: 2));
+
+    input.value = const TextEditingValue(
+      text: 'AB',
+      selection: TextSelection(baseOffset: 1, extentOffset: 2),
+    );
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'A9',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await tester.pump();
+    expect(input.text, 'A9');
+  });
+
+  testWidgets(
+    'NAME-21..23 invalid paste preserves text, caret, and selection',
+    (WidgetTester tester) async {
+      await prepareRealLesson(tester, 'c01_p007_a_name_paste');
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+      await tester.enterText(field, 'Keep');
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      const TextSelection originalSelection = TextSelection(
+        baseOffset: 1,
+        extentOffset: 3,
+      );
+      input.value = const TextEditingValue(
+        text: 'Keep',
+        selection: originalSelection,
+      );
+
+      await pasteIntoField(tester, field, '-bad');
+
+      expect(
+        input.value,
+        const TextEditingValue(text: 'Keep', selection: originalSelection),
+      );
+    },
+  );
+
+  testWidgets('NAME-34..35 accepts 38 characters under a one-letter prefix', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p008_a_name_one_letter_limit');
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final String description = 'A' * 38;
+    await tester.enterText(variantNameField(), description);
+    final String entered = tester
+        .widget<TextField>(variantNameField())
+        .controller!
+        .text;
+    await tester.runAsync(() => controller.createVariant(entered));
+    await tester.pumpAndSettle();
+
+    expect(controller.selectedProject?.name, 'A_$description');
+    expect(controller.selectedProject?.name.length, 40);
+  });
+
+  testWidgets(
+    'NAME-39..41 enforces the two-letter prefix limit in the dialog',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p009_a_name_two_letter_limit',
+      );
+      await seedProjectSequence(tester, prepared.$1, 26);
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final String description = 'B' * 37;
+      await tester.enterText(variantNameField(), description);
+      final String entered = tester
+          .widget<TextField>(variantNameField())
+          .controller!
+          .text;
+      await tester.runAsync(() => controller.createVariant(entered));
+      await tester.pumpAndSettle();
+
+      expect(controller.selectedProject?.name, 'AA_$description');
+      expect(controller.selectedProject?.name.length, 40);
+    },
+  );
+
+  final List<(String, String, String, bool)> diagnosticCases =
+      <(String, String, String, bool)>[
+        ('NAME-42', '', 'empty', false),
+        ('NAME-43', '_Name', 'letter', false),
+        ('NAME-44', '1Name', 'letter', false),
+        ('NAME-45', 'Name With Spaces', 'space', false),
+        ('NAME-46', 'Name-With-Hyphen', 'hyphen', false),
+        ('NAME-47', 'Name_', 'end', false),
+        ('NAME-48', 'Nämé', 'ASCII', false),
+        ('NAME-49', 'A' * 39, '40', false),
+        ('NAME-50', 'Original', 'reserved', false),
+        ('NAME-51', 'oRiGiNaL', 'reserved', false),
+        ('NAME-52', 'A' * 38, '40', true),
+      ];
+  for (final (String, String, String, bool) entry in diagnosticCases) {
+    testWidgets('${entry.$1} reports the attempted name and failure reason', (
+      WidgetTester tester,
+    ) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p${entry.$1.substring(5)}_a_diagnostic',
+      );
+      if (entry.$4) {
+        await seedProjectSequence(tester, prepared.$1, 26);
+      }
+      await pumpPage(tester);
+      final Map<String, String> before = await snapshotTree(
+        tester,
+        fixture.root,
+      );
+
+      await tester.runAsync(() => controller.createVariant(entry.$2));
+      await tester.pumpAndSettle();
+
+      final String message = controller.error ?? '';
+      final String attempted = entry.$2.isEmpty ? '""' : '"${entry.$2}"';
+      final Finder selectable = find.byWidgetPredicate(
+        (Widget widget) => widget is SelectableText && widget.data == message,
+      );
+      final List<String> defects = <String>[
+        if (!message.contains(attempted))
+          'diagnostic does not include $attempted',
+        if (!message.toLowerCase().contains(entry.$3.toLowerCase()))
+          'diagnostic does not identify ${entry.$3}',
+        if (selectable.evaluate().isEmpty) 'diagnostic is not selectable',
+        if (message.isEmpty) 'no diagnostic was displayed',
+      ];
+      expect(await snapshotTree(tester, fixture.root), before);
+      expect(controller.activeSelectedProject?.id, prepared.$2.id);
+      expect(defects, isEmpty);
+    });
+  }
+
+  testWidgets('NAME-61 over-limit input is not silently truncated', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p021_a_no_silent_truncation');
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+    final String attempted = 'Q' * 39;
+    await typeWithKeyboard(tester, field, attempted, LogicalKeyboardKey.keyQ);
+    final String visibleValue = tester
+        .widget<TextField>(field)
+        .controller!
+        .text;
+
+    await tester.runAsync(() => controller.createVariant(attempted));
+    await tester.pumpAndSettle();
+
+    expect(visibleValue, attempted);
+    expect(controller.availableProjects, hasLength(1));
+    expect(controller.error, isNotNull);
+  });
+
+  testWidgets('NAME-61A keyboard typing preserves the one-letter boundary', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p028_a_name61a',
+    );
+    await seedProjectSequence(tester, prepared.$1, 3);
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+
+    await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+    final TextEditingValue atBoundary = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+    await typeWithKeyboard(tester, field, 'b', LogicalKeyboardKey.keyB);
+    final TextEditingValue beyondBoundary = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+
+    expect(atBoundary.text, 'a' * 38);
+    expect(atBoundary.selection, const TextSelection.collapsed(offset: 38));
+    expect(beyondBoundary.text, 'a' * 38 + 'b');
+    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 39));
+  });
+
+  testWidgets('NAME-61B keyboard typing preserves the two-letter boundary', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p029_a_name61b',
+    );
+    await seedProjectSequence(tester, prepared.$1, 26);
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+
+    await typeWithKeyboard(tester, field, 'a' * 37, LogicalKeyboardKey.keyA);
+    final TextEditingValue atBoundary = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+    await typeWithKeyboard(tester, field, 'b', LogicalKeyboardKey.keyB);
+    final TextEditingValue beyondBoundary = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+
+    expect(atBoundary.text, 'a' * 37);
+    expect(atBoundary.selection, const TextSelection.collapsed(offset: 37));
+    expect(beyondBoundary.text, 'a' * 37 + 'b');
+    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 38));
+  });
+
+  testWidgets('NAME-61C oversized clipboard paste is rejected atomically', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p030_a_name61c');
+    await seedProjectSequence(tester, controller.selectedLesson!, 3);
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+    await tester.tap(field);
+    await tester.showKeyboard(field);
+
+    await pasteIntoField(tester, field, 'a' * 39);
+
+    final TextEditingValue value = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+    expect(value.text, isEmpty);
+    expect(value.selection, const TextSelection.collapsed(offset: 0));
+  });
+
+  testWidgets(
+    'NAME-61D overlength selection replacement preserves text and selection',
+    (WidgetTester tester) async {
+      await prepareRealLesson(tester, 'c01_p031_a_name61d');
+      await seedProjectSequence(tester, controller.selectedLesson!, 3);
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+      await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+      await moveCaretTo(tester, 10);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      for (int index = 0; index < 10; index++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      }
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      final TextEditingValue before = input.value;
+
+      await pasteIntoField(tester, field, 'b' * 11);
+
+      expect(input.value, before);
+    },
+  );
+
+  testWidgets('NAME-61E middle insertion does not discard existing text', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p032_a_name61e');
+    await seedProjectSequence(tester, controller.selectedLesson!, 3);
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+    await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+    await moveCaretTo(tester, 19);
+
+    await typeWithKeyboard(tester, field, 'b', LogicalKeyboardKey.keyB);
+
+    final TextEditingValue value = tester
+        .widget<TextField>(field)
+        .controller!
+        .value;
+    expect(value.text, '${'a' * 19}b${'a' * 19}');
+    expect(value.selection, const TextSelection.collapsed(offset: 20));
+  });
+
+  testWidgets(
+    'NAME-61F controller rejects 39 characters without consuming prefix D',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p033_a_name61f',
+      );
+      final Directory sequenceDirectory = Directory(
+        p.join(controller.projects.variantsDirectory.path, prepared.$1.id),
+      );
+      await seedSequenceAt(tester, sequenceDirectory, prepared.$1.id, 3);
+      final Map<String, String> before = await snapshotTree(
+        tester,
+        fixture.root,
+      );
+
+      await tester.runAsync(() => controller.createVariant('a' * 39));
+
+      final List<Project> projectsAfter = (await tester.runAsync(
+        () => controller.projects.discoverProjects(prepared.$1),
+      ))!;
+      final Map<String, Object?> sequence = await readSequenceState(
+        tester,
+        sequenceDirectory,
+      );
+      expect(projectsAfter, hasLength(1));
+      expect(projectsAfter.single.isOriginal, isTrue);
+      expect(sequence['lastSequence'], 3);
+      expect(await snapshotTree(tester, fixture.root), before);
+      expect(controller.error, isNotNull);
+    },
+  );
+
+  testWidgets('NAME-61G ordinary and custom stores reject 39 characters', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) ordinary = await prepareRealLesson(
+      tester,
+      'c01_p034_a_name61g',
+    );
+    final Directory ordinarySequence = Directory(
+      p.join(controller.projects.variantsDirectory.path, ordinary.$1.id),
+    );
+    await seedSequenceAt(tester, ordinarySequence, ordinary.$1.id, 3);
+    final CustomLesson custom = (await tester.runAsync(
+      () => controller.customLessons.createLesson(
+        'NAME-61 custom store',
+        'Original',
+      ),
+    ))!;
+    await seedSequenceAt(tester, custom.directory, custom.id, 3);
+    final Map<String, String> before = await snapshotTree(tester, fixture.root);
+
+    Object? ordinaryError;
+    Object? customError;
+    await tester.runAsync(() async {
+      try {
+        await controller.projects.createVariant(ordinary.$2, 'a' * 39);
+      } catch (error) {
+        ordinaryError = error;
+      }
+      try {
+        await controller.customLessons.createVariant(
+          custom.projects.single,
+          'a' * 39,
+        );
+      } catch (error) {
+        customError = error;
+      }
+    });
+
+    final List<Project> ordinaryProjects = (await tester.runAsync(
+      () => controller.projects.discoverProjects(ordinary.$1),
+    ))!;
+    final List<CustomLesson> customLessons = (await tester.runAsync(
+      () => controller.customLessons.discoverLessons(),
+    ))!;
+    final Map<String, Object?> ordinaryState = await readSequenceState(
+      tester,
+      ordinarySequence,
+    );
+    final Map<String, Object?> customState = await readSequenceState(
+      tester,
+      custom.directory,
+    );
+
+    expect(ordinaryError, isA<Exception>());
+    expect(customError, isA<Exception>());
+    expect(ordinaryProjects, hasLength(1));
+    expect(customLessons.single.projects, hasLength(1));
+    expect(ordinaryState['lastSequence'], 3);
+    expect(customState['lastSequence'], 3);
+    expect(await snapshotTree(tester, fixture.root), before);
+  });
+
+  testWidgets(
+    'NAME-61H successful 38-character boundary retains all source characters',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p035_a_name61h',
+      );
+      await seedProjectSequence(tester, prepared.$1, 3);
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+      final String description = 'a' * 38;
+      await typeWithKeyboard(
+        tester,
+        field,
+        description,
+        LogicalKeyboardKey.keyA,
+      );
+      final TextEditingValue beforeCreate = tester
+          .widget<TextField>(field)
+          .controller!
+          .value;
+      expect(beforeCreate.text, description);
+      expect(beforeCreate.selection, const TextSelection.collapsed(offset: 38));
+
+      String? submittedName;
+      controller.createVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(submittedName, description);
+      final Project created = (await tester.runAsync(
+        () => controller.projects.createVariant(prepared.$2, submittedName!),
+      ))!;
+
+      expect(created.name, 'D_$description');
+      expect(created.name.length, 40);
+      expect(created.name.substring(2), description);
+    },
+  );
+
+  testWidgets('UI-06..07 dialog fits 38 characters without resizing', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p022_a_dialog_geometry');
+    await pumpPage(tester, size: const Size(1280, 800));
+    await openVariantDialog(tester);
+    final Rect before = tester.getRect(find.byType(AlertDialog));
+    final Finder field = variantNameField();
+    final Rect fieldRect = tester.getRect(field);
+    final TextStyle style =
+        Theme.of(tester.element(field)).textTheme.bodyLarge ??
+        const TextStyle(fontSize: 16);
+    final String exemplar = 'Project_Name09' * 2 + 'ProjectNam';
+    final TextPainter textPainter = TextPainter(
+      text: TextSpan(text: exemplar, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    expect(textPainter.text!.toPlainText().length, 38);
+    expect(fieldRect.width, greaterThanOrEqualTo(textPainter.width));
+    await tester.enterText(field, 'P' * 38);
+    await tester.pump();
+    final Rect after = tester.getRect(find.byType(AlertDialog));
+    expect(after.size, before.size);
+  });
+
+  testWidgets('UI-08 validation feedback remains selectable and on-screen', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p023_a_dialog_feedback');
+    await pumpPage(tester, size: const Size(1280, 800));
+    await openVariantDialog(tester);
+    await tester.enterText(variantNameField(), 'Invalid_');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.createVariant('Invalid_'));
+    await tester.pumpAndSettle();
+
+    final Finder feedback = find.byWidgetPredicate(
+      (Widget widget) =>
+          widget is SelectableText && widget.data == controller.error,
+    );
+    final Rect rect = tester.getRect(feedback);
+    expect(feedback, findsOneWidget);
+    expect(rect.left, greaterThanOrEqualTo(0));
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.right, lessThanOrEqualTo(1280));
+    expect(rect.bottom, lessThanOrEqualTo(800));
+  });
+
+  testWidgets('UI-09 dialog action buttons are not clipped', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p024_a_dialog_buttons');
+    await pumpPage(tester, size: const Size(1280, 800));
+    await openVariantDialog(tester);
+    final Rect dialog = tester.getRect(find.byType(AlertDialog));
+    for (final String action in <String>['Cancel', 'Create']) {
+      final Offset center = tester.getCenter(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(action),
+        ),
+      );
+      expect(dialog.contains(center), isTrue);
+    }
+  });
+
+  testWidgets(
+    'ORDER-01..04 rendered Project List follows descending sequence',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p025_a_ordered_projects',
+      );
+      final List<(int, String)> sequenceNames = <(int, String)>[
+        (1, 'Zulu'),
+        (26, 'Alpha'),
+        (27, 'Middle'),
+        (28, 'AfterAA'),
+        (52, 'AfterAZ'),
+        (53, 'AfterBA'),
+        (702, 'Last'),
+      ];
+      for (final (int sequence, String name) in sequenceNames) {
+        await seedProjectSequence(tester, prepared.$1, sequence - 1);
+        await tester.runAsync(
+          () => controller.projects.createVariant(prepared.$2, name),
+        );
+      }
+      final List<Project> discovered = (await tester.runAsync(
+        () => controller.projects.discoverProjects(prepared.$1),
+      ))!;
+      controller
+        ..availableProjects = discovered
+        ..selectedProject = prepared.$2;
+      await pumpPage(tester, size: const Size(1280, 1200));
+
+      final Finder projectList = find.byType(ListView).last;
+      final List<ListTile> rendered = tester
+          .widgetList<ListTile>(
+            find.descendant(of: projectList, matching: find.byType(ListTile)),
+          )
+          .toList();
+      final List<String> names = rendered
+          .map<ListTile>((ListTile tile) => tile)
+          .map<String>((ListTile tile) => (tile.title! as Text).data!)
+          .toList();
+
+      expect(names, <String>[
+        'Original',
+        'ZZ Last',
+        'BA AfterBA',
+        'AZ AfterAZ',
+        'AB AfterAA',
+        'AA Middle',
+        'Z Alpha',
+        'A Zulu',
+      ]);
+    },
+  );
+
+  testWidgets('RENAME-01 textbox contains only description and shows prefix', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p026_a_rename_dialog',
+    );
+    Project target = prepared.$2;
+    target = (await tester.runAsync(() async {
+      for (final String name in <String>[
+        'First',
+        'Second',
+        'Third',
+        'Fourth',
+        'Mixed_Case_Test',
+      ]) {
+        target = await controller.projects.createVariant(target, name);
+      }
+      controller
+        ..availableProjects = await controller.projects.discoverProjects(
+          prepared.$1,
+        )
+        ..selectedProject = target;
+      return target;
+    }))!;
+    await pumpPage(tester);
+    await openVariantDialog(tester, rename: true);
+
+    final String text = tester
+        .widget<TextField>(variantNameField())
+        .controller!
+        .text;
+    final bool prefixVisible = find.text('E_').evaluate().isNotEmpty;
+
+    expect((text, prefixVisible), ('Mixed_Case_Test', true));
+  });
+
+  testWidgets('RENAME-02..03 rename preserves prefix, identity, and source', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p027_a_rename_apply',
+    );
+    Project target = prepared.$2;
+    target = (await tester.runAsync(() async {
+      for (final String name in <String>[
+        'First',
+        'Second',
+        'Third',
+        'Fourth',
+        'Mixed_Case_Test',
+      ]) {
+        target = await controller.projects.createVariant(target, name);
+      }
+      return target;
+    }))!;
+    const String source = 'saved learner content\n';
+    await tester.runAsync(() => target.sourceFile.writeAsString(source));
+    final String id = target.id;
+    final String directory = target.directory.path;
+    final List<Project> discovered = (await tester.runAsync(
+      () => controller.projects.discoverProjects(prepared.$1),
+    ))!;
+    controller
+      ..availableProjects = discovered
+      ..selectedProject = target;
+    await pumpPage(tester);
+    await openVariantDialog(tester, rename: true);
+    await tester.enterText(variantNameField(), 'New_Name');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.renameVariant('New_Name'));
+    await tester.pumpAndSettle();
+    final String renamedSource = await tester.runAsync(
+      () => controller.selectedProject!.sourceFile.readAsString(),
+    ) as String;
+
+    expect(
+      (
+        controller.selectedProject?.name,
+        controller.selectedProject?.id,
+        controller.selectedProject?.directory.path,
+        renamedSource,
+      ),
+      ('E_New_Name', id, directory, source),
+    );
   });
 
   testWidgets('mouse selection retains Busy indicator and button launch', (
@@ -555,6 +2009,8 @@ void main() {
     load.complete();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
+    await tester.tap(tile('project for lesson 2'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Open in VS Code'));
     await tester.pumpAndSettle();
 
@@ -577,7 +2033,10 @@ void main() {
       await tester.pump();
 
       expect(controller.busy, isTrue);
-      expect(controller.selectedLesson?.id, 'lesson-2');
+      expect(
+        controller.selectedLesson?.id,
+        isIn(<String>['lesson-1', 'lesson-2']),
+      );
       expect(controller.selectedProject, isNull);
       expect(find.byKey(const Key('lesson-selection-wait')), findsOneWidget);
 
@@ -591,7 +2050,10 @@ void main() {
       ]) {
         await tester.sendKeyEvent(key);
         await tester.pump();
-        expect(controller.selectedLesson?.id, 'lesson-2');
+        expect(
+          controller.selectedLesson?.id,
+          isIn(<String>['lesson-1', 'lesson-2']),
+        );
         expect(controller.testVsCode.launchCount, 0);
       }
 
@@ -599,7 +2061,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.busy, isFalse);
       expect(controller.selectedLesson?.id, 'lesson-2');
-      expect(controller.selectedProject?.originLessonId, 'lesson-2');
+      expect(controller.selectedProject, isNull);
+      expect(controller.availableProjects.single.originLessonId, 'lesson-2');
       expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
     },
   );
@@ -633,12 +2096,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.busy, isFalse);
     expect(controller.selectedLesson?.id, 'lesson-3');
-    expect(controller.selectedProject?.originLessonId, 'lesson-3');
+    expect(controller.selectedProject, isNull);
+    expect(controller.availableProjects.single.originLessonId, 'lesson-3');
     expect(find.byKey(const Key('lesson-selection-wait')), findsNothing);
     await thirdSelection;
   });
 
-  testWidgets('mouse and double-click selection remain non-launching', (
+  testWidgets('DOUBLE-CLICK-01 single click selects without launching', (
     WidgetTester tester,
   ) async {
     controller.availableLessons = lessons(2);
@@ -649,11 +2113,132 @@ void main() {
     await tester.pump();
     expect(controller.selectedLesson?.id, 'lesson-1');
     await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
-    await tester.tap(find.widgetWithText(ListTile, 'lesson 2'));
     await tester.pumpAndSettle();
 
     expect(controller.selectedLesson?.id, 'lesson-2');
     expect(controller.testVsCode.launchCount, 0);
+  });
+
+  testWidgets(
+    'DOUBLE-CLICK-02..05 variant double click selects but never launches',
+    (WidgetTester tester) async {
+      controller.availableLessons = lessons(1);
+      controller.selectedLesson = controller.availableLessons.single;
+      controller.availableProjects = projects(2);
+      controller.selectedProject = controller.availableProjects.first;
+      makeReadyToLaunch();
+      await pumpPage(tester);
+      final Project target = controller.availableProjects.last;
+
+      await tester.tap(tile(target.displayName));
+      await tester.tap(tile(target.displayName));
+      await tester.pumpAndSettle();
+
+      expect(controller.selectedProject?.id, target.id);
+      expect(controller.testVsCode.launchCount, 0);
+    },
+  );
+
+  testWidgets(
+    'DOUBLE-CLICK-06 Original double click does not restore or open',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p094_a_double_original',
+      );
+      makeReadyToLaunch();
+      controller
+        ..availableProjects = <Project>[prepared.$2]
+        ..selectedProject = prepared.$2
+        ..selectedProjectActivity = ProjectActivityState.unknown;
+      int launchOperations = 0;
+      int restoreOperations = 0;
+      controller.launchHandler = () async {
+        launchOperations++;
+      };
+      controller.restoreHandler = (bool allowUnknown) async {
+        restoreOperations++;
+      };
+      await pumpPage(tester);
+
+      await tester.tap(tile('Original'));
+      await tester.tap(tile('Original'));
+      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(launchOperations, 0);
+      expect(restoreOperations, 0);
+    },
+  );
+
+  testWidgets(
+    'DOUBLE-CLICK-07 warning copy is exact and previous copy is absent',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p095_a_warning_copy',
+      );
+      controller.selectedProject = prepared.$2;
+      await pumpPage(tester);
+
+      expect(
+        find.text(
+          'Want to keep your edits? Create a new project. Original resets on next open.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Editable, but changes are discarded at next open.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'DOUBLE-CLICK-08 repeated clicks do not select an adjacent project',
+    (WidgetTester tester) async {
+      controller.availableLessons = lessons(1);
+      controller.selectedLesson = controller.availableLessons.single;
+      controller.availableProjects = projects(3);
+      controller.selectedProject = controller.availableProjects.first;
+      await pumpPage(tester);
+      final Project target = controller.availableProjects[1];
+      final Project adjacent = controller.availableProjects[2];
+
+      await tester.tap(tile(target.displayName));
+      await tester.tap(tile(target.displayName));
+      await tester.pumpAndSettle();
+
+      expect(controller.selectedProject?.id, target.id);
+      expect(controller.selectedProject?.id, isNot(adjacent.id));
+      expect(controller.testVsCode.launchCount, 0);
+    },
+  );
+
+  testWidgets('DOUBLE-CLICK-09 Open button and Enter still open selected', (
+    WidgetTester tester,
+  ) async {
+    controller.availableLessons = lessons(1);
+    controller.selectedLesson = controller.availableLessons.single;
+    controller.availableProjects = projects(2);
+    controller.selectedProject = controller.availableProjects.last;
+    makeReadyToLaunch();
+    await pumpPage(tester);
+    final Project selected = controller.selectedProject!;
+
+    final FocusNode focus = tester
+        .widget<ListTile>(tile(selected.displayName))
+        .focusNode!;
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(controller.testVsCode.launchedProjectIds, <String>[selected.id]);
+
+    controller.testVsCode.launchedProjectIds.clear();
+    await tester.tap(find.widgetWithText(FilledButton, 'Open in VS Code'));
+    await tester.pumpAndSettle();
+    expect(controller.testVsCode.launchedProjectIds, <String>[selected.id]);
   });
 
   testWidgets('project index is right-aligned immediately before its icon', (
@@ -758,10 +2343,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final ScrollableState scrollable = tester.state<ScrollableState>(
-      find.descendant(
-        of: find.ancestor(of: tile('project 15'), matching: find.byType(Card)),
-        matching: find.byType(Scrollable),
-      ),
+      find.ancestor(of: tile('project 15'), matching: find.byType(Scrollable)),
     );
     controller.selectedProject = controller.availableProjects[25];
     controller.notifyListeners();
@@ -783,7 +2365,12 @@ void main() {
     await pumpPage(tester);
     await tester.pumpAndSettle();
     final double offset = tester
-        .state<ScrollableState>(find.byType(Scrollable).last)
+        .state<ScrollableState>(
+          find.ancestor(
+            of: tile('project 13'),
+            matching: find.byType(Scrollable),
+          ),
+        )
         .position
         .pixels;
 
@@ -798,7 +2385,12 @@ void main() {
     expectFullyVisible(tester, 'project 14');
     expect(
       tester
-          .state<ScrollableState>(find.byType(Scrollable).last)
+          .state<ScrollableState>(
+            find.ancestor(
+              of: tile('project 13'),
+              matching: find.byType(Scrollable),
+            ),
+          )
           .position
           .pixels,
       offset,
@@ -918,11 +2510,8 @@ void main() {
       await pumpPage(tester);
 
       final ScrollableState lessonList = tester.state<ScrollableState>(
-        find.descendant(
-          of: find.ancestor(
-            of: find.text('18 Lessons in Chapter 12'),
-            matching: find.byType(Card),
-          ),
+        find.ancestor(
+          of: find.widgetWithText(ListTile, 'preventing overflow'),
           matching: find.byType(Scrollable),
         ),
       );

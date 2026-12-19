@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 
 import 'core/pid_exception.dart';
 import 'models.dart';
+import 'project_name_rules.dart';
+import 'project_sequence_store.dart';
 
 enum CustomLessonSort { name, mostRecent }
 
@@ -176,6 +178,15 @@ class CustomLessonStore {
     return List<Project>.unmodifiable(projects);
   }
 
+  Future<String> nextVariantPrefix(Project selected) async {
+    _validateId(selected.originLessonId);
+    final Directory lessonDirectory = selected.directory.parent;
+    return ProjectSequenceStore(
+      lessonDirectory,
+      lessonId: selected.originLessonId,
+    ).nextPrefixForPreviewSync();
+  }
+
   Future<DateTime> recordOpened(Project project) async {
     final CustomLesson lesson = await _lessonForProject(project);
     final DateTime openedAt = _clock().toUtc();
@@ -244,62 +255,93 @@ class CustomLessonStore {
     String requestedName, {
     Future<void> Function(Project project)? prepareProject,
   }) async {
-    final String name = _validateName(requestedName, 'project');
-    final CustomLesson lesson = await _lessonForProject(selected);
-    final Project source = lesson.projects.singleWhere(
+    CustomLesson lesson = await _lessonForProject(selected);
+    Project source = lesson.projects.singleWhere(
       (Project project) => project.id == selected.id,
     );
-    if (lesson.projects.any(
-      (Project project) =>
-          (project.isOriginal ? 'original' : project.name.toLowerCase()) ==
-          name.toLowerCase(),
-    )) {
-      throw PidException(
-        'A project named "$name" already exists in this lesson.',
-        'Choose a different project name.',
-      );
-    }
-
-    final String projectId = _newSafeId();
-    final Directory destination = Directory(
-      p.join(lesson.directory.path, projectId),
+    final ProjectSequenceStore sequenceStore = ProjectSequenceStore(
+      lesson.directory,
+      lessonId: lesson.id,
     );
-    if (await destination.exists()) {
-      throw PidException(
-        'A project with this identifier already exists.',
-        projectId,
-      );
-    }
-    final Directory temporary = await _temporaryDirectory('creating-project');
-    final DateTime createdAt = _clock().toUtc();
+    ProjectNameRules.validateDescriptiveName(
+      requestedName,
+      prefixLength: sequenceStore.nextPrefixForPreviewSync().length,
+    );
+    late DateTime createdAt;
     try {
-      await _copyProjectDirectory(source.directory, temporary);
-      final Project staged = Project(
-        id: projectId,
-        name: name,
-        originLessonId: lesson.id,
-        createdAt: createdAt,
-        kind: ProjectKind.custom,
-        directory: temporary,
-        isOriginal: false,
-      );
-      await _writeProjectManifest(temporary, staged);
-      if (prepareProject != null) {
-        await prepareProject(staged);
-        await _writeProjectManifest(temporary, staged);
-      }
-      await temporary.rename(destination.path);
-      return Project(
-        id: projectId,
-        name: name,
-        originLessonId: lesson.id,
-        createdAt: createdAt,
-        kind: ProjectKind.custom,
-        directory: destination,
-        isOriginal: false,
+      return await sequenceStore.createNext<Project>(
+        createProjectId: _newSafeId,
+        validateProjectId: _validateId,
+        nameForSequence: (int sequence) {
+          final String prefix = ProjectSequenceStore.prefixForSequence(
+            sequence,
+          );
+          final String description = ProjectNameRules.validateDescriptiveName(
+            requestedName,
+            prefixLength: prefix.length,
+          );
+          return '${prefix}_$description';
+        },
+        ensureNameAvailable: (String name) async {
+          lesson = await _lessonForProject(selected);
+          source = lesson.projects.singleWhere(
+            (Project project) => project.id == selected.id,
+          );
+          if (lesson.projects.any(
+            (Project project) => ProjectNameRules.equalsIgnoringAsciiCase(
+              project.isOriginal ? 'Original' : project.name,
+              name,
+            ),
+          )) {
+            throw PidException(
+              'A project named "$name" already exists in this lesson.',
+              'Choose a different project name.',
+            );
+          }
+        },
+        prepareProject:
+            (
+              Directory stagingDirectory,
+              int sequence,
+              String projectId,
+              String name,
+            ) async {
+              await _copyProjectDirectory(source.directory, stagingDirectory);
+              createdAt = _clock().toUtc();
+              final Project staged = Project(
+                id: projectId,
+                name: name,
+                originLessonId: lesson.id,
+                createdAt: createdAt,
+                kind: ProjectKind.custom,
+                directory: stagingDirectory,
+                isOriginal: false,
+                allocatedSequence: sequence,
+              );
+              await _writeProjectManifest(stagingDirectory, staged);
+              if (prepareProject != null) {
+                await prepareProject(staged);
+                await _writeProjectManifest(stagingDirectory, staged);
+              }
+            },
+        createResult:
+            (
+              Directory destination,
+              int sequence,
+              String projectId,
+              String name,
+            ) => Project(
+              id: projectId,
+              name: name,
+              originLessonId: lesson.id,
+              createdAt: createdAt,
+              kind: ProjectKind.custom,
+              directory: destination,
+              isOriginal: false,
+              allocatedSequence: sequence,
+            ),
       );
     } catch (error) {
-      await _deleteIfPresent(temporary);
       if (error is PidException) {
         rethrow;
       }
@@ -317,7 +359,6 @@ class CustomLessonStore {
   }) => cloneProject(selected, requestedName, prepareProject: prepareProject);
 
   Future<Project> renameProject(Project selected, String requestedName) async {
-    final String name = _validateName(requestedName, 'project');
     final CustomLesson lesson = await _lessonForProject(selected);
     final Project project = lesson.projects.singleWhere(
       (Project candidate) => candidate.id == selected.id,
@@ -328,11 +369,27 @@ class CustomLessonStore {
         'Create a named variant to use a different name.',
       );
     }
+    final String name;
+    final String? prefix = project.allocatedPrefix;
+    if (prefix == null) {
+      name = _validateName(requestedName, 'project');
+    } else {
+      final String description = ProjectNameRules.validateDescriptiveName(
+        requestedName,
+        prefixLength: prefix.length,
+      );
+      name = '${prefix}_$description';
+    }
+    if (name == project.name) {
+      return project;
+    }
     if (lesson.projects.any(
       (Project candidate) =>
           candidate.id != project.id &&
-          (candidate.isOriginal ? 'original' : candidate.name.toLowerCase()) ==
-              name.toLowerCase(),
+          ProjectNameRules.equalsIgnoringAsciiCase(
+            candidate.isOriginal ? 'Original' : candidate.name,
+            name,
+          ),
     )) {
       throw PidException(
         'A project named "$name" already exists in this lesson.',
@@ -348,6 +405,7 @@ class CustomLessonStore {
       kind: project.kind,
       directory: project.directory,
       isOriginal: false,
+      allocatedSequence: project.allocatedSequence,
     );
     await _writeProjectManifestAtomically(project.directory, renamed);
     return renamed;
@@ -434,11 +492,14 @@ class CustomLessonStore {
           kind: project.kind,
           directory: project.directory,
           isOriginal: project.id == originalId,
+          allocatedSequence: project.allocatedSequence,
         );
       }
       projects.sort(_compareProjects);
       final Set<String> projectNames = projects
-          .map((Project project) => project.name.toLowerCase())
+          .map(
+            (Project project) => ProjectNameRules.asciiCaseFold(project.name),
+          )
           .toSet();
       if (projectNames.length != projects.length) {
         throw const FormatException('Duplicate custom project names.');
@@ -483,7 +544,12 @@ class CustomLessonStore {
           decoded['kind'] != ProjectKind.custom.name) {
         throw const FormatException('Invalid custom project metadata.');
       }
-      return Project(
+      final Object? sequenceValue = decoded['allocatedSequence'];
+      if (sequenceValue != null &&
+          (sequenceValue is! int || sequenceValue < 1 || sequenceValue > 702)) {
+        throw const FormatException('Invalid allocated project sequence.');
+      }
+      final Project project = Project(
         id: id,
         name: name,
         originLessonId: lessonId,
@@ -493,7 +559,15 @@ class CustomLessonStore {
             : DateTime.parse(decoded['lastOpenedAt'] as String).toUtc(),
         kind: ProjectKind.custom,
         directory: directory,
+        allocatedSequence: sequenceValue as int?,
       );
+      if (project.allocatedPrefix != null &&
+          !project.name.startsWith('${project.allocatedPrefix}_')) {
+        throw const FormatException(
+          'Allocated project sequence does not match its name.',
+        );
+      }
+      return project;
     } catch (error) {
       if (error is PidException) {
         rethrow;
@@ -533,6 +607,8 @@ class CustomLessonStore {
         'lastOpenedAt': project.lastOpenedAt?.toIso8601String(),
         'kind': project.kind.name,
         'isOriginal': project.isOriginal,
+        if (project.allocatedSequence != null)
+          'allocatedSequence': project.allocatedSequence,
       },
     );
   }
@@ -576,6 +652,8 @@ class CustomLessonStore {
         'lastOpenedAt': project.lastOpenedAt?.toIso8601String(),
         'kind': project.kind.name,
         'isOriginal': project.isOriginal,
+        if (project.allocatedSequence != null)
+          'allocatedSequence': project.allocatedSequence,
       });
       await temporary.rename(manifest.path);
     } catch (_) {
@@ -903,10 +981,7 @@ class CustomLessonStore {
   }
 
   static int _compareProjects(Project left, Project right) {
-    final int ignoredCase = left.name.toLowerCase().compareTo(
-      right.name.toLowerCase(),
-    );
-    return ignoredCase != 0 ? ignoredCase : left.name.compareTo(right.name);
+    return compareProjectsForDisplay(left, right);
   }
 
   static Project _withProjectDirectory(Project project, Directory directory) {
@@ -919,6 +994,7 @@ class CustomLessonStore {
       kind: project.kind,
       directory: directory,
       isOriginal: project.isOriginal,
+      allocatedSequence: project.allocatedSequence,
     );
   }
 
@@ -932,6 +1008,7 @@ class CustomLessonStore {
       kind: project.kind,
       directory: project.directory,
       isOriginal: project.isOriginal,
+      allocatedSequence: project.allocatedSequence,
     );
   }
 

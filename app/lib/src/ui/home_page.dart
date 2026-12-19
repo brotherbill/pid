@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../core/pid_exception.dart';
 import '../custom_lesson_store.dart';
 import '../models.dart';
 import '../pid_controller.dart';
+import '../project_name_rules.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -24,12 +26,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     text: widget.controller?.chapter ?? '01',
   );
   final TextEditingController _filterController = TextEditingController();
+  final TextEditingController _projectFilterController =
+      TextEditingController();
+  final TextEditingController _customFilterController = TextEditingController();
   final FocusNode _chapterFocusNode = FocusNode();
   final ScrollController _lessonScrollController = ScrollController();
   final ScrollController _projectScrollController = ScrollController();
   final GlobalKey _busyStackKey = GlobalKey();
   bool _preserveListsDuringSelection = false;
   bool _preserveListsDuringLaunch = false;
+  bool _activityDetailsExpanded = false;
+  String? _lastDiagnosticProjectId;
+  LessonTab? _lastDiagnosticTab;
   Offset? _busyClickAnchor;
 
   @override
@@ -37,6 +45,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _chapterFocusNode.addListener(_handleChapterFocusChanged);
+    _lastDiagnosticProjectId = widget.controller?.selectedProject?.id;
+    _lastDiagnosticTab = widget.controller?.tab;
     widget.controller?.initialize().then((_) {
       if (mounted && widget.controller != null) {
         _chapterController.text = widget.controller!.chapter;
@@ -53,6 +63,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _chapterFocusNode.dispose();
     _chapterController.dispose();
     _filterController.dispose();
+    _projectFilterController.dispose();
+    _customFilterController.dispose();
     _lessonScrollController.dispose();
     _projectScrollController.dispose();
     super.dispose();
@@ -67,6 +79,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _handleControllerChanged() {
     if (mounted) {
+      final String? selectedProjectId = widget.controller?.selectedProject?.id;
+      final LessonTab? selectedTab = widget.controller?.tab;
+      if (selectedProjectId != _lastDiagnosticProjectId ||
+          selectedTab != _lastDiagnosticTab) {
+        _activityDetailsExpanded = false;
+        _lastDiagnosticProjectId = selectedProjectId;
+        _lastDiagnosticTab = selectedTab;
+      }
       if (widget.controller?.busy == false) {
         _busyClickAnchor = null;
       }
@@ -99,6 +119,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _launchSelectedProject(PidController controller) async {
     if (_preserveListsDuringLaunch || !controller.canLaunch) {
+      return;
+    }
+    if (controller.activeSelectedProject?.isOriginal == true &&
+        controller.selectedProjectActivity == ProjectActivityState.unknown) {
+      await _confirmRestore(controller);
       return;
     }
     setState(() {
@@ -259,20 +284,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
-                  SizedBox(
-                    width: 160,
-                    child: TextField(
-                      controller: _chapterController,
-                      focusNode: _chapterFocusNode,
-                      enabled: !controller.busy,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Chapter',
-                        hintText: '00–90',
-                        border: OutlineInputBorder(),
-                        counterText: '',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 160,
+                        child: TextField(
+                          controller: _chapterController,
+                          focusNode: _chapterFocusNode,
+                          enabled: !controller.busy,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: const <TextInputFormatter>[
+                            _ChapterInputFormatter(),
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Chapter',
+                            hintText: '00–90',
+                            border: OutlineInputBorder(),
+                            counterText: '',
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+                      _TextFieldClearButton(
+                        controller: _chapterController,
+                        tooltip: 'Clear chapter',
+                        enabled: !controller.busy,
+                      ),
+                    ],
                   ),
                   const SizedBox(width: 16),
                   OutlinedButton(
@@ -281,31 +320,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         : () => _changeChapter(_chapterController.text),
                     child: const Text('Refresh Chapter'),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: TextField(
-                      controller: _filterController,
-                      enabled: !controller.busy,
-                      decoration: const InputDecoration(
-                        labelText: 'Filter lessons',
-                        hintText: 'Spaces and underscores are equivalent',
-                        prefixIcon: Icon(Icons.search),
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: controller.changeFilter,
-                    ),
-                  ),
                 ],
               )
             else
-              TextField(
-                enabled: !controller.busy,
-                decoration: const InputDecoration(
-                  labelText: 'Filter custom lessons',
-                  prefixIcon: Icon(Icons.search),
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: controller.changeCustomFilter,
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _customFilterController,
+                      enabled: !controller.busy,
+                      decoration: const InputDecoration(
+                        labelText: 'Filter custom lessons',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: controller.changeCustomFilter,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TextFieldClearButton(
+                    controller: _customFilterController,
+                    tooltip: 'Clear custom lesson filter',
+                    enabled: !controller.busy,
+                    onCleared: () => controller.changeCustomFilter(''),
+                  ),
+                ],
               ),
             const SizedBox(height: 16),
             if (controller.error != null) ...<Widget>[
@@ -398,8 +437,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 controller: controller,
                                                 scrollController:
                                                     _lessonScrollController,
+                                                filterController:
+                                                    _filterController,
+                                                onFilterChanged:
+                                                    controller.changeFilter,
                                                 onTapDown: _captureBusyClick,
                                                 onSelect: (Lesson lesson) =>
+                                                    _selectLesson(
+                                                      controller,
+                                                      lesson,
+                                                    ),
+                                                onFocus: (Lesson lesson) =>
                                                     _selectLesson(
                                                       controller,
                                                       lesson,
@@ -413,8 +461,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 controller: controller,
                                                 scrollController:
                                                     _projectScrollController,
+                                                filterController:
+                                                    _projectFilterController,
+                                                onFilterChanged: controller
+                                                    .changeProjectFilter,
                                                 onTapDown: _captureBusyClick,
                                                 onSelect: (Project project) =>
+                                                    _selectProject(
+                                                      controller,
+                                                      project,
+                                                    ),
+                                                onOpen: () =>
+                                                    _launchSelectedProject(
+                                                      controller,
+                                                    ),
+                                                onFocus: (Project project) =>
                                                     _selectProject(
                                                       controller,
                                                       project,
@@ -531,9 +592,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
+                if (controller.tab == LessonTab.pidLessons &&
+                    controller.selectedProject != null &&
+                    controller.activityDiagnosticVisible &&
+                    controller.activityDiagnostic != null) ...<Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 120),
+                    child: SingleChildScrollView(
+                      child: _ActivityDiagnosticPanel(
+                        diagnostic: controller.activityDiagnostic!,
+                        expanded: _activityDetailsExpanded,
+                        onToggleDetails: () {
+                          setState(() {
+                            _activityDetailsExpanded =
+                                !_activityDetailsExpanded;
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (controller.tab == LessonTab.pidLessons &&
+                    controller.selectedProject != null &&
+                    controller.activityDiagnosticVisible &&
+                    controller.activityDiagnostic == null) ...<Widget>[
+                  _UnavailableActivityExplanation(
+                    text: controller.restoreUnavailableDetails,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 if (controller.activeSelectedProject != null)
                   SelectableText(
                     controller.activeSelectedProject!.directory.path,
+                    textAlign: TextAlign.right,
+                  ),
+                if (controller.tab == LessonTab.pidLessons &&
+                    controller.activeSelectedProject?.isOriginal == true &&
+                    controller.selectedProjectActivity ==
+                        ProjectActivityState.active)
+                  const SelectableText(
+                    'Original project is not available for editing in VS Code.',
                     textAlign: TextAlign.right,
                   ),
                 if (controller.activeSelectedProject != null)
@@ -543,6 +642,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   spacing: 12,
                   runSpacing: 8,
                   children: <Widget>[
+                    if (controller.tab == LessonTab.pidLessons &&
+                        controller.selectedProject != null &&
+                        (!controller.canRestoreOriginal ||
+                            controller.activityDiagnostic != null ||
+                            controller.activityInspectionFailure != null) &&
+                        !controller.busy) ...<Widget>[
+                      IconButton(
+                        tooltip: 'Why unavailable?',
+                        onPressed: controller.showActivityDiagnostic,
+                        icon: const Icon(Icons.info_outline),
+                      ),
+                    ],
                     if (controller.tab == LessonTab.myLessons) ...<Widget>[
                       OutlinedButton.icon(
                         onPressed: controller.busy
@@ -559,14 +670,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         label: const Text('Delete Lesson'),
                       ),
                     ],
-                    if (controller.tab == LessonTab.pidLessons)
-                      OutlinedButton.icon(
-                        onPressed: controller.canRestoreOriginal
-                            ? () => _confirmRestore(controller)
-                            : null,
-                        icon: const Icon(Icons.restore),
-                        label: const Text('Restore Original & Open in VS Code'),
-                      ),
                     FilledButton.icon(
                       onPressed: controller.canLaunch
                           ? () => _launchSelectedProject(controller)
@@ -585,15 +688,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _confirmRestore(PidController controller) async {
+    final bool uncertain =
+        controller.selectedProjectActivity == ProjectActivityState.unknown;
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) {
         return AlertDialog(
-          title: const Text('Restore Original Lesson?'),
-          content: const SelectableText(
-            'Changes to original lesson files will be permanently lost.\n'
-            'Unrelated learner-created files will be preserved.\n'
-            'Saved projects will not be affected.',
+          title: Text(
+            uncertain
+                ? 'Restore despite uncertain activity?'
+                : 'Restore Original Lesson?',
+          ),
+          content: SelectableText(
+            uncertain
+                ? 'PiD cannot verify whether VS Code or the project debugger is closed; activity remains uncertain.\n\n'
+                      'Changes to the Original lesson files will be discarded. '
+                      'Unrelated learner-created files and saved projects will be preserved.'
+                : 'Changes to original lesson files will be permanently lost.\n'
+                      'Unrelated learner-created files will be preserved.\n'
+                      'Saved projects will not be affected.',
           ),
           actions: <Widget>[
             TextButton(
@@ -603,14 +716,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Restore & Open'),
+              child: Text(
+                uncertain ? 'Restore Anyway & Open' : 'Restore & Open',
+              ),
             ),
           ],
         );
       },
     );
     if (confirmed == true) {
-      await controller.restoreOriginalAndOpen();
+      await controller.restoreOriginalAndOpen(allowUnknown: uncertain);
     }
   }
 
@@ -618,16 +733,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     PidController controller, {
     required _VariantAction action,
   }) async {
+    final Project? selected = controller.activeSelectedProject;
+    final String? renamePrefix = action == _VariantAction.rename
+        ? selected?.allocatedPrefix
+        : null;
+    String? prefix = renamePrefix;
+    if (action == _VariantAction.create) {
+      try {
+        prefix = await controller.nextVariantPrefix();
+      } on PidException catch (error) {
+        controller.reportOperationFailure(error);
+        return;
+      }
+    }
+    if (!mounted) {
+      return;
+    }
+    final String existingName = selected?.name ?? '';
+    final String initialName =
+        renamePrefix != null && existingName.startsWith('${renamePrefix}_')
+        ? existingName.substring(renamePrefix.length + 1)
+        : existingName;
     final String? name = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => _VariantNameDialog(
         action: action,
-        initialName: action == _VariantAction.rename
-            ? controller.activeSelectedProject?.name ?? ''
-            : '',
+        initialName: action == _VariantAction.rename ? initialName : '',
+        oldName: action == _VariantAction.rename ? existingName : null,
+        prefix: prefix,
       ),
     );
-    if (name != null) {
+    if (name != null && mounted) {
       if (action == _VariantAction.create) {
         await controller.createVariant(name);
       } else {
@@ -680,17 +816,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              TextField(
-                controller: lessonController,
-                autofocus: true,
-                decoration: const InputDecoration(labelText: 'Lesson name'),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: lessonController,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Lesson name',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TextFieldClearButton(
+                    controller: lessonController,
+                    tooltip: 'Clear lesson name',
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: projectController,
-                decoration: const InputDecoration(
-                  labelText: 'Initial project name',
-                ),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: projectController,
+                      decoration: const InputDecoration(
+                        labelText: 'Initial project name',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TextFieldClearButton(
+                    controller: projectController,
+                    tooltip: 'Clear initial project name',
+                  ),
+                ],
               ),
             ],
           ),
@@ -757,12 +917,18 @@ class _LessonsPanel extends StatefulWidget {
     required this.scrollController,
     required this.onTapDown,
     required this.onSelect,
+    required this.onFocus,
+    required this.filterController,
+    required this.onFilterChanged,
   });
 
   final PidController controller;
   final ScrollController scrollController;
   final void Function(Offset globalPosition) onTapDown;
   final Future<void> Function(Lesson lesson) onSelect;
+  final Future<void> Function(Lesson lesson) onFocus;
+  final TextEditingController filterController;
+  final ValueChanged<String> onFilterChanged;
 
   @override
   State<_LessonsPanel> createState() => _LessonsPanelState();
@@ -772,10 +938,20 @@ class _LessonsPanelState extends State<_LessonsPanel> {
   static const double _lessonTileExtent = 78;
 
   final Map<String, GlobalKey> _lessonKeys = <String, GlobalKey>{};
+  final Map<String, FocusNode> _lessonFocusNodes = <String, FocusNode>{};
+  String? _focusedLessonId;
   bool _visibilityScheduled = false;
 
   GlobalKey _keyFor(Lesson lesson) {
     return _lessonKeys.putIfAbsent(lesson.id, GlobalKey.new);
+  }
+
+  @override
+  void dispose() {
+    for (final FocusNode node in _lessonFocusNodes.values) {
+      node.dispose();
+    }
+    super.dispose();
   }
 
   void _scheduleSelectionVisibility() {
@@ -864,11 +1040,30 @@ class _LessonsPanelState extends State<_LessonsPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              '${controller.availableLessons.length} Lessons in Chapter ${controller.chapter}',
-              style: Theme.of(context).textTheme.titleLarge,
+            SizedBox(
+              height: 40,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${controller.availableLessons.length} '
+                  '${controller.availableLessons.length == 1 ? 'Lesson' : 'Lessons'} '
+                  'in Chapter ${controller.chapter}',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 2),
+            Align(
+              alignment: Alignment.centerRight,
+              child: _PaneFilter(
+                controller: widget.filterController,
+                label: 'Filter lessons',
+                tooltip: 'Clear lesson filter',
+                onChanged: widget.onFilterChanged,
+                enabled: !controller.busy,
+              ),
+            ),
+            const SizedBox(height: 2),
             if (lessons.isEmpty)
               Expanded(
                 child: Center(
@@ -881,58 +1076,87 @@ class _LessonsPanelState extends State<_LessonsPanel> {
               )
             else
               Expanded(
-                child: ExcludeFocus(
-                  child: ListView.builder(
-                    controller: widget.scrollController,
-                    itemExtent: _lessonTileExtent,
-                    itemCount: lessons.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final Lesson lesson = lessons[index];
-                      final int lessonIndex =
-                          controller.availableLessons.indexWhere(
-                            (Lesson availableLesson) =>
-                                availableLesson.id == lesson.id,
-                          ) +
-                          1;
-                      final bool selected =
-                          controller.selectedLesson?.id == lesson.id;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Listener(
-                          onPointerDown: (PointerDownEvent event) =>
-                              widget.onTapDown(event.position),
-                          child: ListTile(
-                            key: _keyFor(lesson),
-                            selected: selected,
-                            selectedTileColor: Theme.of(context)
-                                .colorScheme
-                                .secondaryContainer,
-                            selectedColor: Theme.of(context)
-                                .colorScheme
-                                .onSecondaryContainer,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            leading: SizedBox(
-                              width: 48,
-                              child: Text(
-                                '$lessonIndex',
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(fontSize: 24),
-                              ),
-                            ),
-                            title: Text(lesson.displayName),
-                            subtitle: Text(
-                              'Page ${lesson.page} · project ${lesson.projectLetter}',
-                            ),
-                            onTap: () {
-                              widget.onSelect(lesson);
-                            },
+                child: ListView.builder(
+                  controller: widget.scrollController,
+                  itemExtent: _lessonTileExtent,
+                  itemCount: lessons.length,
+                  itemBuilder: (BuildContext context, int index) {
+                    final Lesson lesson = lessons[index];
+                    final int lessonIndex =
+                        controller.availableLessons.indexWhere(
+                          (Lesson availableLesson) =>
+                              availableLesson.id == lesson.id,
+                        ) +
+                        1;
+                    final bool selected =
+                        controller.selectedLesson?.id == lesson.id;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Listener(
+                        onPointerDown: (PointerDownEvent event) =>
+                            widget.onTapDown(event.position),
+                        child: ListTile(
+                          key: _keyFor(lesson),
+                          focusNode: _lessonFocusNodes.putIfAbsent(
+                            lesson.id,
+                            FocusNode.new,
                           ),
+                          selected: selected,
+                          selectedTileColor: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
+                          selectedColor: Theme.of(context)
+                              .colorScheme
+                              .onSecondaryContainer,
+                          onFocusChange: (bool focused) {
+                            setState(() {
+                              _focusedLessonId = focused ? lesson.id : null;
+                            });
+                            if (focused &&
+                                !controller.busy &&
+                                controller.selectedLesson?.id != lesson.id) {
+                              widget.onFocus(lesson);
+                            }
+                          },
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            side: BorderSide(
+                              width: selected || _focusedLessonId == lesson.id
+                                  ? 3
+                                  : 0,
+                              color: selected
+                                  ? Theme.of(context).colorScheme.primary
+                                  : _focusedLessonId == lesson.id
+                                  ? Theme.of(context).colorScheme.tertiary
+                                  : Colors.transparent,
+                            ),
+                          ),
+                          leading: SizedBox(
+                            width: 48,
+                            child: Text(
+                              '$lessonIndex',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 24),
+                            ),
+                          ),
+                          title: Text(
+                            lesson.displayName,
+                            style: TextStyle(
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Page ${lesson.page} · project ${lesson.projectLetter}',
+                          ),
+                          onTap: () {
+                            widget.onSelect(lesson);
+                          },
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
                 ),
               ),
           ],
@@ -948,18 +1172,26 @@ class _ProjectsPanel extends StatefulWidget {
     required this.scrollController,
     required this.onTapDown,
     required this.onSelect,
+    required this.onFocus,
+    required this.onOpen,
     required this.onCreateVariant,
     required this.onRenameVariant,
     required this.onDeleteVariant,
+    required this.filterController,
+    required this.onFilterChanged,
   });
 
   final PidController controller;
   final ScrollController scrollController;
   final void Function(Offset globalPosition) onTapDown;
   final Future<void> Function(Project project) onSelect;
+  final Future<void> Function(Project project) onFocus;
+  final Future<void> Function() onOpen;
   final VoidCallback onCreateVariant;
   final VoidCallback onRenameVariant;
   final VoidCallback onDeleteVariant;
+  final TextEditingController filterController;
+  final ValueChanged<String> onFilterChanged;
 
   @override
   State<_ProjectsPanel> createState() => _ProjectsPanelState();
@@ -969,14 +1201,42 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
   static const double _projectTileExtent = 78;
 
   final Map<String, GlobalKey> _projectKeys = <String, GlobalKey>{};
+  final Map<String, FocusNode> _projectFocusNodes = <String, FocusNode>{};
+  final FocusNode _panelFocusNode = FocusNode();
+  String? _focusedProjectId;
   bool _visibilityScheduled = false;
 
   GlobalKey _keyFor(Project project) {
     return _projectKeys.putIfAbsent(project.id, GlobalKey.new);
   }
 
+  FocusNode _focusNodeFor(Project project) => _projectFocusNodes.putIfAbsent(
+    project.id,
+    () => FocusNode(
+      onKeyEvent: (FocusNode node, KeyEvent event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.enter &&
+            widget.controller.selectedProject?.id == project.id &&
+            widget.controller.canLaunch) {
+          widget.onOpen();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+    ),
+  );
+
+  @override
+  void dispose() {
+    for (final FocusNode node in _projectFocusNodes.values) {
+      node.dispose();
+    }
+    _panelFocusNode.dispose();
+    super.dispose();
+  }
+
   void _scheduleSelectionVisibility() {
-    if (_visibilityScheduled || widget.controller.availableProjects.isEmpty) {
+    if (_visibilityScheduled || widget.controller.filteredProjects.isEmpty) {
       return;
     }
     _visibilityScheduled = true;
@@ -990,7 +1250,7 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
   }
 
   void _ensureSelectionVisible() {
-    final List<Project> projects = widget.controller.availableProjects;
+    final List<Project> projects = widget.controller.filteredProjects;
     final int selectedIndex = projects.indexWhere(
       (Project project) => project.id == widget.controller.selectedProject?.id,
     );
@@ -1070,48 +1330,76 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
   @override
   Widget build(BuildContext context) {
     final PidController controller = widget.controller;
+    final List<Project> projects = controller.filteredProjects;
     _scheduleSelectionVisibility();
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
+    return Focus(
+      focusNode: _panelFocusNode,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (FocusNode node, KeyEvent event) {
+        final Project? selected = controller.selectedProject;
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.enter &&
+            selected != null &&
+            _projectFocusNodes[selected.id]?.hasFocus == true &&
+            controller.canLaunch) {
+          widget.onOpen();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(
+                height: 40,
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '${controller.availableProjects.length} '
+                        '${controller.availableProjects.length == 1 ? 'Project' : 'Projects'} '
+                        'for ${controller.selectedLesson?.displayName ?? 'lesson'}',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    _VariantActions(
+                      controller: controller,
+                      onCreate: widget.onCreateVariant,
+                      onRename: widget.onRenameVariant,
+                      onDelete: widget.onDeleteVariant,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              _PaneFilter(
+                controller: widget.filterController,
+                label: 'Filter projects',
+                tooltip: 'Clear project filter',
+                onChanged: widget.onFilterChanged,
+                enabled: !controller.busy,
+              ),
+              const SizedBox(height: 2),
+              if (projects.isEmpty)
+                const Expanded(
+                  child: Center(
+                    child: SelectableText(
+                      'Select a lesson to prepare its sandbox.',
+                    ),
+                  ),
+                )
+              else
                 Expanded(
-                  child: Text(
-                    'Projects for ${controller.selectedLesson?.displayName ?? 'lesson'}',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                _VariantActions(
-                  controller: controller,
-                  onCreate: widget.onCreateVariant,
-                  onRename: widget.onRenameVariant,
-                  onDelete: widget.onDeleteVariant,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (controller.availableProjects.isEmpty)
-              const Expanded(
-                child: Center(
-                  child: SelectableText(
-                    'Select a lesson to prepare its sandbox.',
-                  ),
-                ),
-              )
-            else
-              Expanded(
-                child: ExcludeFocus(
                   child: ListView.builder(
                     controller: widget.scrollController,
                     itemExtent: _projectTileExtent,
-                    itemCount: controller.availableProjects.length,
+                    itemCount: projects.length,
                     itemBuilder: (BuildContext context, int index) {
-                      final Project project =
-                          controller.availableProjects[index];
+                      final Project project = projects[index];
                       final bool selected =
                           controller.selectedProject?.id == project.id;
                       return Padding(
@@ -1119,56 +1407,103 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                         child: Listener(
                           onPointerDown: (PointerDownEvent event) =>
                               widget.onTapDown(event.position),
-                          child: ListTile(
-                            key: _keyFor(project),
-                            selected: selected,
-                            selectedTileColor: Theme.of(context)
-                                .colorScheme
-                                .secondaryContainer,
-                            selectedColor: Theme.of(context)
-                                .colorScheme
-                                .onSecondaryContainer,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            leading: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                SizedBox(
-                                  width: 48,
-                                  child: Text(
-                                    '${index + 1}',
-                                    textAlign: TextAlign.right,
-                                    style: const TextStyle(fontSize: 24),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Icon(
-                                  project.kind == ProjectKind.definitive
-                                      ? Icons.inventory_2
-                                      : Icons.content_copy,
-                                ),
-                              ],
-                            ),
-                            title: Text(
-                              project.isOriginal ? 'Original' : project.name,
-                            ),
-                            subtitle: Text(
-                              project.isOriginal
-                                  ? '${project.kindLabel} · protected'
-                                  : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
-                            ),
-                            onTap: () {
-                              widget.onSelect(project);
+                          child: CallbackShortcuts(
+                            bindings: <ShortcutActivator, VoidCallback>{
+                              const SingleActivator(
+                                LogicalKeyboardKey.enter,
+                              ): () {
+                                if (controller.selectedProject?.id ==
+                                        project.id &&
+                                    controller.canLaunch) {
+                                  widget.onOpen();
+                                }
+                              },
                             },
+                            child: ListTile(
+                              key: _keyFor(project),
+                              focusNode: _focusNodeFor(project),
+                              selected: selected,
+                              selectedTileColor: Theme.of(context)
+                                  .colorScheme
+                                  .secondaryContainer,
+                              selectedColor: Theme.of(context)
+                                  .colorScheme
+                                  .onSecondaryContainer,
+                              onFocusChange: (bool focused) {
+                                setState(() {
+                                  _focusedProjectId = focused
+                                      ? project.id
+                                      : null;
+                                });
+                                if (focused &&
+                                    !controller.busy &&
+                                    controller.selectedProject?.id !=
+                                        project.id) {
+                                  widget.onFocus(project);
+                                }
+                              },
+                              focusColor: Theme.of(context)
+                                  .colorScheme
+                                  .tertiaryContainer,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                side: BorderSide(
+                                  width:
+                                      selected ||
+                                          _focusedProjectId == project.id
+                                      ? 3
+                                      : 0,
+                                  color: selected
+                                      ? Theme.of(context).colorScheme.primary
+                                      : _focusedProjectId == project.id
+                                      ? Theme.of(context).colorScheme.tertiary
+                                      : Colors.transparent,
+                                ),
+                              ),
+                              leading: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  SizedBox(
+                                    width: 48,
+                                    child: Text(
+                                      '${index + 1}',
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(fontSize: 24),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Icon(
+                                    project.kind == ProjectKind.definitive
+                                        ? Icons.inventory_2
+                                        : Icons.content_copy,
+                                  ),
+                                ],
+                              ),
+                              title: Text(
+                                project.isOriginal
+                                    ? 'Original'
+                                    : project.displayName,
+                                style: TextStyle(
+                                  fontWeight: selected
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                ),
+                              ),
+                              subtitle: Text(
+                                project.isOriginal
+                                    ? 'Want to keep your edits? Create a new project. Original resets on next open.'
+                                    : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
+                              ),
+                              onTap: () => widget.onSelect(project),
+                            ),
                           ),
                         ),
                       );
                     },
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1502,10 +1837,12 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                                 .colorScheme
                                 .onSecondaryContainer,
                             title: Text(
-                              project.isOriginal ? 'Original' : project.name,
+                              project.isOriginalProject
+                                  ? 'Original'
+                                  : project.displayName,
                             ),
                             subtitle: Text(
-                              project.isOriginal
+                              project.isOriginalProject
                                   ? 'Protected Original'
                                   : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
                             ),
@@ -1577,36 +1914,170 @@ class _VariantActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        IconButton(
-          tooltip: 'New Variant',
-          onPressed: controller.canCreateVariant ? onCreate : null,
-          icon: const Icon(Icons.add),
-        ),
-        IconButton(
-          tooltip: 'Rename Variant',
-          onPressed: controller.canRenameVariant ? onRename : null,
-          icon: const Icon(Icons.edit),
-        ),
-        IconButton(
-          tooltip: 'Delete Variant',
-          onPressed: controller.canDeleteVariant ? onDelete : null,
-          icon: const Icon(Icons.delete_outline),
-        ),
-      ],
+    final Project? selected = controller.activeSelectedProject;
+    final String selectedSource = selected == null
+        ? 'No project selected'
+        : selected.isOriginal
+        ? 'Original'
+        : selected.displayName;
+    return SizedBox(
+      height: 40,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          IconButton(
+            tooltip: 'New Program Variant\nbased on $selectedSource',
+            constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+            padding: EdgeInsets.zero,
+            onPressed: controller.canCreateVariant ? onCreate : null,
+            icon: const Icon(Icons.add),
+          ),
+          if (selected != null && !selected.isOriginal) ...<Widget>[
+            IconButton(
+              tooltip: 'Rename Variant',
+              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+              padding: EdgeInsets.zero,
+              onPressed: controller.canRenameVariant ? onRename : null,
+              icon: const Icon(Icons.edit),
+            ),
+            IconButton(
+              tooltip: 'Delete Program Variant\nDelete ${selected.displayName}',
+              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+              padding: EdgeInsets.zero,
+              onPressed: controller.canDeleteVariant ? onDelete : null,
+              icon: const Icon(Icons.delete_outline),
+            ),
+          ],
+          if (selected == null || selected.isOriginal)
+            IconButton(
+              tooltip:
+                  'Delete Program Variant\nDelete ${selected?.isOriginal == true ? 'Original' : 'No project selected'}',
+              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+              padding: EdgeInsets.zero,
+              onPressed: null,
+              icon: const Icon(Icons.delete_outline),
+            ),
+        ],
+      ),
     );
+  }
+}
+
+class _PaneFilter extends StatelessWidget {
+  const _PaneFilter({
+    required this.controller,
+    required this.label,
+    required this.tooltip,
+    required this.onChanged,
+    required this.enabled,
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final String tooltip;
+  final ValueChanged<String> onChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: SizedBox(
+        height: 40,
+        child: Row(
+          key: Key('$label-control'),
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: controller,
+                enabled: enabled,
+                decoration: InputDecoration(
+                  labelText: label,
+                  prefixIcon: const Icon(Icons.search),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                ),
+                onChanged: onChanged,
+              ),
+            ),
+            const SizedBox(width: 4),
+            _TextFieldClearButton(
+              controller: controller,
+              tooltip: tooltip,
+              enabled: enabled,
+              onCleared: () => onChanged(''),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TextFieldClearButton extends StatelessWidget {
+  const _TextFieldClearButton({
+    required this.controller,
+    required this.tooltip,
+    this.enabled = true,
+    this.onCleared,
+  });
+
+  final TextEditingController controller;
+  final String tooltip;
+  final bool enabled;
+  final VoidCallback? onCleared;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      padding: EdgeInsets.zero,
+      onPressed: enabled
+          ? () {
+              controller.clear();
+              onCleared?.call();
+            }
+          : null,
+      icon: const Icon(Icons.close),
+    );
+  }
+}
+
+class _ChapterInputFormatter extends TextInputFormatter {
+  const _ChapterInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (newValue.text.length > 2 ||
+        newValue.text.codeUnits.any((int unit) => unit < 0x30 || unit > 0x39)) {
+      return oldValue;
+    }
+    return newValue;
   }
 }
 
 enum _VariantAction { create, rename }
 
 class _VariantNameDialog extends StatefulWidget {
-  const _VariantNameDialog({required this.action, required this.initialName});
+  const _VariantNameDialog({
+    required this.action,
+    required this.initialName,
+    required this.prefix,
+    this.oldName,
+  });
 
   final _VariantAction action;
   final String initialName;
+  final String? oldName;
+  final String? prefix;
 
   @override
   State<_VariantNameDialog> createState() => _VariantNameDialogState();
@@ -1625,17 +2096,63 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final int? maximumLength = widget.prefix == null
+        ? null
+        : ProjectNameRules.maximumDescriptionLength(widget.prefix!.length);
     return AlertDialog(
       title: Text(
         widget.action == _VariantAction.create
             ? 'New Variant'
             : 'Rename Variant',
       ),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(labelText: 'Variant name'),
-        onSubmitted: (String value) => Navigator.pop(context, value),
+      content: SizedBox(
+        width: 744,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (widget.oldName != null) ...<Widget>[
+              SelectableText('Old name: ${widget.oldName}'),
+              const SizedBox(height: 12),
+            ],
+            if (widget.prefix != null) ...<Widget>[
+              Row(
+                children: <Widget>[
+                  const Text('New name: '),
+                  Text('${widget.prefix}_'),
+                ],
+              ),
+              const SizedBox(height: 4),
+            ],
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    autofocus: true,
+                    inputFormatters: maximumLength == null
+                        ? null
+                        : <TextInputFormatter>[
+                            _ProjectDescriptionInputFormatter(
+                              maximumLength: maximumLength,
+                            ),
+                          ],
+                    decoration: const InputDecoration(
+                      labelText: 'Descriptive name',
+                    ),
+                    onSubmitted: (String value) =>
+                        Navigator.pop(context, value),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _TextFieldClearButton(
+                  controller: _controller,
+                  tooltip: 'Clear variant name',
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
       actions: <Widget>[
         TextButton(
@@ -1651,6 +2168,81 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
       ],
     );
   }
+}
+
+class _ProjectDescriptionInputFormatter extends TextInputFormatter {
+  const _ProjectDescriptionInputFormatter({required this.maximumLength});
+
+  final int maximumLength;
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final _InsertedText inserted = _insertedText(oldValue, newValue);
+    final bool isMultiCharacterEdit = inserted.text.length > 1;
+    if (isMultiCharacterEdit &&
+        (newValue.text.length > maximumLength ||
+            !_isValidDescriptiveText(newValue.text))) {
+      return oldValue;
+    }
+    if (inserted.text.isEmpty &&
+        newValue.text.isNotEmpty &&
+        !ProjectNameRules.isAsciiLetter(newValue.text.codeUnitAt(0))) {
+      return oldValue;
+    }
+    if (inserted.text.length == 1 &&
+        !_isAllowedAt(inserted.text.codeUnitAt(0), inserted.offset)) {
+      return oldValue;
+    }
+    return newValue;
+  }
+
+  bool _isValidDescriptiveText(String value) {
+    if (value.isEmpty) {
+      return true;
+    }
+    if (!ProjectNameRules.isAsciiLetter(value.codeUnitAt(0))) {
+      return false;
+    }
+    return value.codeUnits.skip(1).every(ProjectNameRules.isAllowedAfterFirst);
+  }
+
+  bool _isAllowedAt(int unit, int offset) => offset == 0
+      ? ProjectNameRules.isAsciiLetter(unit)
+      : ProjectNameRules.isAllowedAfterFirst(unit);
+
+  static _InsertedText _insertedText(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    var prefix = 0;
+    final int minimumLength = oldValue.text.length < newValue.text.length
+        ? oldValue.text.length
+        : newValue.text.length;
+    while (prefix < minimumLength &&
+        oldValue.text.codeUnitAt(prefix) == newValue.text.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    var oldSuffix = oldValue.text.length;
+    var newSuffix = newValue.text.length;
+    while (oldSuffix > prefix &&
+        newSuffix > prefix &&
+        oldValue.text.codeUnitAt(oldSuffix - 1) ==
+            newValue.text.codeUnitAt(newSuffix - 1)) {
+      oldSuffix--;
+      newSuffix--;
+    }
+    return _InsertedText(prefix, newValue.text.substring(prefix, newSuffix));
+  }
+}
+
+class _InsertedText {
+  const _InsertedText(this.offset, this.text);
+
+  final int offset;
+  final String text;
 }
 
 class _RestoreFailurePanel extends StatelessWidget {
@@ -1685,6 +2277,72 @@ class _RestoreFailurePanel extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ActivityDiagnosticPanel extends StatelessWidget {
+  const _ActivityDiagnosticPanel({
+    required this.diagnostic,
+    required this.expanded,
+    required this.onToggleDetails,
+  });
+
+  final ProjectActivityDiagnostic diagnostic;
+  final bool expanded;
+  final VoidCallback onToggleDetails;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SelectableText(
+            '${diagnostic.code} - ${diagnostic.classification.name}',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: 4),
+          SelectableText(diagnostic.summary),
+          if (expanded && diagnostic.details.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            SelectableText(diagnostic.details),
+          ],
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: onToggleDetails,
+              child: Text(expanded ? 'Collapse Details' : 'Expand Details'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UnavailableActivityExplanation extends StatelessWidget {
+  const _UnavailableActivityExplanation({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: SelectableText(text),
     );
   }
 }

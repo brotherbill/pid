@@ -3,6 +3,9 @@
 PiD is a Windows desktop application for Programming in D. It discovers the
 authoritative lesson tree, creates one persistent working copy for a lesson,
 and opens the selected copy in VS Code with D compiler and debug configuration.
+On Linux, this version also discovers the required tools, persists user
+settings, and performs conservative process activity checks. Linux task and
+debugger configuration is not generated.
 
 ## Repository layout
 
@@ -43,6 +46,22 @@ Install these on Windows:
 The version combinations tested for this implementation were Flutter 3.50.3,
 Dart 3.14.3, DMD 2, VS Code 1.150, `ms-vscode.cpptools` 1.34.4, and
 `webfreak.code-d` 0.23.2.
+
+## Linux prerequisite discovery
+
+PiD discovers the exact `code`, `dmd`, and `gdb` commands from `PATH` on Linux.
+Each command must be a regular executable file (an executable symlink is also
+accepted), and `PATH` directories are searched in their existing order. VS Code
+must have the same `ms-vscode.cpptools` and `webfreak.code-d` extensions used on
+Windows. GDB is a Linux prerequisite but is not required on Windows.
+
+Linux settings use `$XDG_CONFIG_HOME/PiD/settings.json` when
+`XDG_CONFIG_HOME` is an absolute path. If it is unset, empty, or relative, PiD
+uses `$HOME/.config/PiD/settings.json`. Missing or unusable home configuration
+paths are reported rather than silently redirected to temporary storage.
+Windows continues to use `%LOCALAPPDATA%\PiD\settings.json`.
+
+Linux `.vscode/tasks.json` and `.vscode/launch.json` are not generated.
 
 ### Install the tested Flutter SDK
 
@@ -139,11 +158,16 @@ reset it, so learner edits survive. Files in `chapter/` remain read-only from
 PiD's perspective.
 
 **New Variant** copies the currently selected variant and keeps the copy under
-the same logical lesson. Each variant has a stable identity and a
-Developer-supplied display name. Duplicate names are rejected within a
-lesson; the same name can be used beneath different lessons. Original cannot
-be renamed or deleted, while named variants can be renamed or deleted without
-affecting siblings.
+the same logical lesson. Developers enter a descriptive name; PiD assigns an
+Excel-style prefix (`A` through `Z`, then `AA` through `ZZ`) independently for
+each lesson. The generated full name is limited to 40 characters, and each
+lesson supports up to 702 user-defined variants. Repeated descriptive names
+are allowed because their generated full names differ. Deleted prefixes are
+not reused, and an occupied full name blocks creation rather than being
+silently skipped. Descriptions use ASCII letters, digits, and underscores;
+they begin with a letter, end with a letter or digit, and cannot be
+`Original` (case-insensitively). Original cannot be renamed or deleted, while
+named variants can be renamed or deleted without affecting siblings.
 
 All variants appear in the lesson's right pane and can be opened independently.
 
@@ -153,6 +177,11 @@ Close VS Code and any running program or debugger for the project before
 restoring it. With the definitive sandbox selected, click **Restore Original
 & Open in VS Code**. PiD checks live Windows process activity; an Active or
 Unknown state keeps the action disabled or rejects the operation.
+
+On Linux, PiD can detect a verified running project executable through `/proc`,
+but cannot yet verify all current VS Code workspaces. When no such executable
+is found, activity remains Unknown and restoration stays disabled; an
+unrelated workspace or an absence of process matches does not prove inactivity.
 
 The confirmation reads:
 
