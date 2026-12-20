@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../build_identity.dart';
@@ -206,6 +207,68 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _preserveListsDuringSelection = false;
         });
       }
+    }
+  }
+
+  Future<void> _showProjectContextMenu(
+    BuildContext context,
+    PidController controller,
+    Project project,
+    Offset position, {
+    required Future<void> Function(Project project) onSelect,
+    required Future<void> Function() onOpen,
+    required VoidCallback onCreate,
+    required VoidCallback onRename,
+    required VoidCallback onDelete,
+  }) async {
+    await onSelect(project);
+    if (!context.mounted || !mounted || controller.busy) {
+      return;
+    }
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final String? action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        position & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        const PopupMenuItem<String>(
+          value: 'open',
+          child: Text('Open in VS Code'),
+        ),
+        const PopupMenuItem<String>(
+          value: 'create',
+          child: Text('New Program Variant'),
+        ),
+        if (!project.isOriginalProject) ...<PopupMenuEntry<String>>[
+          const PopupMenuItem<String>(
+            value: 'rename',
+            child: Text('Rename Program Variant'),
+          ),
+          const PopupMenuItem<String>(
+            value: 'delete',
+            child: Text('Delete Program Variant'),
+          ),
+        ],
+      ],
+    );
+    switch (action) {
+      case 'open':
+        await onOpen();
+      case 'create':
+        onCreate();
+      case 'rename':
+        if (!project.isOriginalProject) {
+          onRename();
+        }
+      case 'delete':
+        if (!project.isOriginalProject) {
+          onDelete();
+        }
+      case null:
+        break;
     }
   }
 
@@ -419,197 +482,260 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     )
                   : LayoutBuilder(
-                      builder:
-                          (BuildContext context, BoxConstraints constraints) {
-                            final RenderBox? stackBox =
-                                _busyStackKey.currentContext?.findRenderObject()
-                                    as RenderBox?;
-                            final Offset? localAnchor =
-                                _busyClickAnchor == null || stackBox == null
-                                ? null
-                                : stackBox.globalToLocal(_busyClickAnchor!);
-                            const double indicatorWidth = 52;
-                            const double indicatorHeight = 52;
-                            final double left = localAnchor == null
-                                ? 0
-                                : (localAnchor.dx + 12).clamp(
-                                    0,
-                                    (constraints.maxWidth - indicatorWidth)
-                                        .clamp(0, double.infinity),
-                                  );
-                            final double top = localAnchor == null
-                                ? 0
-                                : (localAnchor.dy + 12).clamp(
-                                    0,
-                                    (constraints.maxHeight - indicatorHeight)
-                                        .clamp(0, double.infinity),
-                                  );
-                            return Stack(
-                              key: _busyStackKey,
-                              children: <Widget>[
-                                IgnorePointer(
-                                  ignoring: controller.busy,
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children:
-                                        controller.tab == LessonTab.pidLessons
-                                        ? <Widget>[
-                                            Expanded(
-                                              flex: 4,
-                                              child: _LessonsPanel(
-                                                controller: controller,
-                                                scrollController:
-                                                    _lessonScrollController,
-                                                filterController:
-                                                    _filterController,
-                                                onFilterChanged:
-                                                    controller.changeFilter,
-                                                onTapDown: _captureBusyClick,
-                                                onSelect: (Lesson lesson) =>
-                                                    _selectLesson(
-                                                      controller,
-                                                      lesson,
-                                                    ),
-                                                onFocus: (Lesson lesson) =>
-                                                    _selectLesson(
-                                                      controller,
-                                                      lesson,
-                                                    ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 16),
-                                            Expanded(
-                                              flex: 5,
-                                              child: _ProjectsPanel(
-                                                controller: controller,
-                                                scrollController:
-                                                    _projectScrollController,
-                                                filterController:
-                                                    _projectFilterController,
-                                                onFilterChanged: controller
-                                                    .changeProjectFilter,
-                                                onTapDown: _captureBusyClick,
-                                                onSelect: (Project project) =>
-                                                    _selectProject(
-                                                      controller,
-                                                      project,
-                                                    ),
-                                                onOpen: () =>
-                                                    _launchSelectedProject(
-                                                      controller,
-                                                    ),
-                                                onFocus: (Project project) =>
-                                                    _selectProject(
-                                                      controller,
-                                                      project,
-                                                    ),
-                                                onCreateVariant: () =>
-                                                    _showVariantNameDialog(
-                                                      controller,
-                                                      action:
-                                                          _VariantAction.create,
-                                                    ),
-                                                onRenameVariant: () =>
-                                                    _showVariantNameDialog(
-                                                      controller,
-                                                      action:
-                                                          _VariantAction.rename,
-                                                    ),
-                                                onDeleteVariant: () =>
-                                                    _confirmDeleteVariant(
-                                                      controller,
-                                                    ),
-                                              ),
-                                            ),
-                                          ]
-                                        : <Widget>[
-                                            Expanded(
-                                              flex: 4,
-                                              child: _CustomLessonsPanel(
-                                                controller: controller,
-                                                scrollController:
-                                                    _lessonScrollController,
-                                                onTapDown: _captureBusyClick,
-                                                onSelect:
-                                                    (CustomLesson lesson) =>
-                                                        _selectCustomLesson(
-                                                          controller,
-                                                          lesson,
-                                                        ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 16),
-                                            Expanded(
-                                              flex: 5,
-                                              child: _CustomProjectsPanel(
-                                                controller: controller,
-                                                scrollController:
-                                                    _projectScrollController,
-                                                onTapDown: _captureBusyClick,
-                                                onSelect: (Project project) =>
-                                                    _selectCustomProject(
-                                                      controller,
-                                                      project,
-                                                    ),
-                                                onCreateVariant: () =>
-                                                    _showVariantNameDialog(
-                                                      controller,
-                                                      action:
-                                                          _VariantAction.create,
-                                                    ),
-                                                onRenameVariant: () =>
-                                                    _showVariantNameDialog(
-                                                      controller,
-                                                      action:
-                                                          _VariantAction.rename,
-                                                    ),
-                                                onDeleteVariant: () =>
-                                                    _confirmDeleteVariant(
-                                                      controller,
-                                                    ),
-                                              ),
-                                            ),
-                                          ],
-                                  ),
+                      builder: (BuildContext context, BoxConstraints constraints) {
+                        final RenderBox? stackBox =
+                            _busyStackKey.currentContext?.findRenderObject()
+                                as RenderBox?;
+                        final Offset? localAnchor =
+                            _busyClickAnchor == null || stackBox == null
+                            ? null
+                            : stackBox.globalToLocal(_busyClickAnchor!);
+                        const double indicatorWidth = 52;
+                        const double indicatorHeight = 52;
+                        final double left = localAnchor == null
+                            ? 0
+                            : (localAnchor.dx + 12).clamp(
+                                0,
+                                (constraints.maxWidth - indicatorWidth).clamp(
+                                  0,
+                                  double.infinity,
                                 ),
-                                if (controller.busy && localAnchor != null)
-                                  Positioned(
-                                    left: left,
-                                    top: top,
-                                    child: IgnorePointer(
-                                      child: SizedBox(
-                                        key: const Key(
-                                          'lesson-selection-wait-panel',
-                                        ),
-                                        width: indicatorWidth,
-                                        height: indicatorHeight,
-                                        child: Material(
-                                          elevation: 2,
-                                          borderRadius: BorderRadius.circular(
-                                            20,
-                                          ),
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .surface,
-                                          child: const Center(
-                                            child: SizedBox(
-                                              width: 24,
-                                              height: 24,
-                                              child: CircularProgressIndicator(
-                                                key: Key(
-                                                  'lesson-selection-wait',
+                              );
+                        final double top = localAnchor == null
+                            ? 0
+                            : (localAnchor.dy + 12).clamp(
+                                0,
+                                (constraints.maxHeight - indicatorHeight).clamp(
+                                  0,
+                                  double.infinity,
+                                ),
+                              );
+                        return Stack(
+                          key: _busyStackKey,
+                          children: <Widget>[
+                            IgnorePointer(
+                              ignoring: controller.busy,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: controller.tab == LessonTab.pidLessons
+                                    ? <Widget>[
+                                        Expanded(
+                                          flex: 4,
+                                          child: _LessonsPanel(
+                                            controller: controller,
+                                            scrollController:
+                                                _lessonScrollController,
+                                            filterController: _filterController,
+                                            onFilterChanged:
+                                                controller.changeFilter,
+                                            onTapDown: _captureBusyClick,
+                                            onSelect: (Lesson lesson) =>
+                                                _selectLesson(
+                                                  controller,
+                                                  lesson,
                                                 ),
-                                              ),
-                                            ),
+                                            onFocus: (Lesson lesson) =>
+                                                _selectLesson(
+                                                  controller,
+                                                  lesson,
+                                                ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 16),
+                                        Expanded(
+                                          flex: 5,
+                                          child: _ProjectsPanel(
+                                            controller: controller,
+                                            scrollController:
+                                                _projectScrollController,
+                                            filterController:
+                                                _projectFilterController,
+                                            onFilterChanged:
+                                                controller.changeProjectFilter,
+                                            onTapDown: _captureBusyClick,
+                                            onSelect: (Project project) =>
+                                                _selectProject(
+                                                  controller,
+                                                  project,
+                                                ),
+                                            onOpen: () =>
+                                                _launchSelectedProject(
+                                                  controller,
+                                                ),
+                                            onFocus: (Project project) =>
+                                                _selectProject(
+                                                  controller,
+                                                  project,
+                                                ),
+                                            onCreateVariant: () =>
+                                                _showVariantNameDialog(
+                                                  controller,
+                                                  action: _VariantAction.create,
+                                                ),
+                                            onRenameVariant: () =>
+                                                _showVariantNameDialog(
+                                                  controller,
+                                                  action: _VariantAction.rename,
+                                                ),
+                                            onDeleteVariant: () =>
+                                                _confirmDeleteVariant(
+                                                  controller,
+                                                ),
+                                            onContextMenu:
+                                                (
+                                                  BuildContext context,
+                                                  Project project,
+                                                  Offset position,
+                                                ) => _showProjectContextMenu(
+                                                  context,
+                                                  controller,
+                                                  project,
+                                                  position,
+                                                  onSelect: (Project project) =>
+                                                      _selectProject(
+                                                        controller,
+                                                        project,
+                                                      ),
+                                                  onOpen: () =>
+                                                      _launchSelectedProject(
+                                                        controller,
+                                                      ),
+                                                  onCreate: () =>
+                                                      _showVariantNameDialog(
+                                                        controller,
+                                                        action: _VariantAction
+                                                            .create,
+                                                      ),
+                                                  onRename: () =>
+                                                      _showVariantNameDialog(
+                                                        controller,
+                                                        action: _VariantAction
+                                                            .rename,
+                                                      ),
+                                                  onDelete: () =>
+                                                      _confirmDeleteVariant(
+                                                        controller,
+                                                      ),
+                                                ),
+                                          ),
+                                        ),
+                                      ]
+                                    : <Widget>[
+                                        Expanded(
+                                          flex: 4,
+                                          child: _CustomLessonsPanel(
+                                            controller: controller,
+                                            scrollController:
+                                                _lessonScrollController,
+                                            onTapDown: _captureBusyClick,
+                                            onSelect: (CustomLesson lesson) =>
+                                                _selectCustomLesson(
+                                                  controller,
+                                                  lesson,
+                                                ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 16),
+                                        Expanded(
+                                          flex: 5,
+                                          child: _CustomProjectsPanel(
+                                            controller: controller,
+                                            scrollController:
+                                                _projectScrollController,
+                                            onTapDown: _captureBusyClick,
+                                            onSelect: (Project project) =>
+                                                _selectCustomProject(
+                                                  controller,
+                                                  project,
+                                                ),
+                                            onCreateVariant: () =>
+                                                _showVariantNameDialog(
+                                                  controller,
+                                                  action: _VariantAction.create,
+                                                ),
+                                            onRenameVariant: () =>
+                                                _showVariantNameDialog(
+                                                  controller,
+                                                  action: _VariantAction.rename,
+                                                ),
+                                            onDeleteVariant: () =>
+                                                _confirmDeleteVariant(
+                                                  controller,
+                                                ),
+                                            onContextMenu:
+                                                (
+                                                  BuildContext context,
+                                                  Project project,
+                                                  Offset position,
+                                                ) => _showProjectContextMenu(
+                                                  context,
+                                                  controller,
+                                                  project,
+                                                  position,
+                                                  onSelect: (Project project) =>
+                                                      _selectCustomProject(
+                                                        controller,
+                                                        project,
+                                                      ),
+                                                  onOpen: () =>
+                                                      _launchSelectedProject(
+                                                        controller,
+                                                      ),
+                                                  onCreate: () =>
+                                                      _showVariantNameDialog(
+                                                        controller,
+                                                        action: _VariantAction
+                                                            .create,
+                                                      ),
+                                                  onRename: () =>
+                                                      _showVariantNameDialog(
+                                                        controller,
+                                                        action: _VariantAction
+                                                            .rename,
+                                                      ),
+                                                  onDelete: () =>
+                                                      _confirmDeleteVariant(
+                                                        controller,
+                                                      ),
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                              ),
+                            ),
+                            if (controller.busy && localAnchor != null)
+                              Positioned(
+                                left: left,
+                                top: top,
+                                child: IgnorePointer(
+                                  child: SizedBox(
+                                    key: const Key(
+                                      'lesson-selection-wait-panel',
+                                    ),
+                                    width: indicatorWidth,
+                                    height: indicatorHeight,
+                                    child: Material(
+                                      elevation: 2,
+                                      borderRadius: BorderRadius.circular(20),
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surface,
+                                      child: const Center(
+                                        child: SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: CircularProgressIndicator(
+                                            key: Key('lesson-selection-wait'),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                              ],
-                            );
-                          },
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
             ),
             const SizedBox(height: 16),
@@ -1204,6 +1330,7 @@ class _ProjectsPanel extends StatefulWidget {
     required this.onCreateVariant,
     required this.onRenameVariant,
     required this.onDeleteVariant,
+    required this.onContextMenu,
     required this.filterController,
     required this.onFilterChanged,
   });
@@ -1217,6 +1344,12 @@ class _ProjectsPanel extends StatefulWidget {
   final VoidCallback onCreateVariant;
   final VoidCallback onRenameVariant;
   final VoidCallback onDeleteVariant;
+  final Future<void> Function(
+    BuildContext context,
+    Project project,
+    Offset position,
+  )
+  onContextMenu;
   final TextEditingController filterController;
   final ValueChanged<String> onFilterChanged;
 
@@ -1432,8 +1565,16 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Listener(
-                          onPointerDown: (PointerDownEvent event) =>
-                              widget.onTapDown(event.position),
+                          onPointerDown: (PointerDownEvent event) {
+                            widget.onTapDown(event.position);
+                            if ((event.buttons & kSecondaryMouseButton) != 0) {
+                              widget.onContextMenu(
+                                context,
+                                project,
+                                event.position,
+                              );
+                            }
+                          },
                           child: CallbackShortcuts(
                             bindings: <ShortcutActivator, VoidCallback>{
                               const SingleActivator(
@@ -1714,6 +1855,7 @@ class _CustomProjectsPanel extends StatefulWidget {
     required this.onCreateVariant,
     required this.onRenameVariant,
     required this.onDeleteVariant,
+    required this.onContextMenu,
   });
 
   final PidController controller;
@@ -1723,6 +1865,12 @@ class _CustomProjectsPanel extends StatefulWidget {
   final VoidCallback onCreateVariant;
   final VoidCallback onRenameVariant;
   final VoidCallback onDeleteVariant;
+  final Future<void> Function(
+    BuildContext context,
+    Project project,
+    Offset position,
+  )
+  onContextMenu;
 
   @override
   State<_CustomProjectsPanel> createState() => _CustomProjectsPanelState();
@@ -1850,8 +1998,16 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Listener(
-                          onPointerDown: (PointerDownEvent event) =>
-                              widget.onTapDown(event.position),
+                          onPointerDown: (PointerDownEvent event) {
+                            widget.onTapDown(event.position);
+                            if ((event.buttons & kSecondaryMouseButton) != 0) {
+                              widget.onContextMenu(
+                                context,
+                                project,
+                                event.position,
+                              );
+                            }
+                          },
                           child: ListTile(
                             key: _keys.putIfAbsent(project.id, GlobalKey.new),
                             selected:

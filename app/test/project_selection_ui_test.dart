@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +13,7 @@ import 'package:pid/src/lesson_repository.dart';
 import 'package:pid/src/custom_lesson_store.dart';
 import 'package:pid/src/models.dart';
 import 'package:pid/src/pid_controller.dart';
+import 'package:pid/src/project_activity_monitor.dart';
 import 'package:pid/src/project_store.dart';
 import 'package:pid/src/project_sequence_store.dart';
 import 'package:pid/src/settings_repository.dart';
@@ -30,6 +31,12 @@ class _VsCode extends VsCodeIntegration {
     launchCount++;
     launchedProjectIds.add(project.id);
   }
+}
+
+class _InactiveActivity implements ProjectActivityMonitor {
+  @override
+  Future<ProjectActivityState> inspect(Project project) async =>
+      ProjectActivityState.inactive;
 }
 
 class _Settings implements SettingsRepository {
@@ -55,14 +62,17 @@ class _Settings implements SettingsRepository {
 }
 
 class _ProjectSelectionController extends PidController {
-  _ProjectSelectionController(RepositoryFixture fixture, this.testVsCode)
-    : super(
-        lessons: LessonRepository(fixture.path),
-        settings: _Settings(),
-        projects: ProjectStore(fixture.path),
-        customLessons: CustomLessonStore(fixture.path),
-        vsCode: testVsCode,
-      );
+  _ProjectSelectionController(
+    RepositoryFixture fixture,
+    this.testVsCode, {
+    ProjectStore? projectStore,
+  }) : super(
+         lessons: LessonRepository(fixture.path),
+         settings: _Settings(),
+         projects: projectStore ?? ProjectStore(fixture.path),
+         customLessons: CustomLessonStore(fixture.path),
+         vsCode: testVsCode,
+       );
 
   final _VsCode testVsCode;
   int selectionCount = 0;
@@ -368,6 +378,37 @@ void main() {
             false),
     description: 'Delete Program Variant action',
   );
+
+  Finder contextMenuItems() => find.byWidgetPredicate(
+    (Widget widget) => widget is PopupMenuItem || widget is MenuItemButton,
+    description: 'project context-menu item',
+  );
+
+  List<String> contextMenuLabels(WidgetTester tester) => <String>[
+    for (final Widget item in tester.widgetList<Widget>(contextMenuItems()))
+      tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byWidget(item),
+              matching: find.byType(Text),
+            ),
+          )
+          .data!,
+  ];
+
+  Finder contextMenuAction(String label) =>
+      find.descendant(of: contextMenuItems(), matching: find.text(label));
+
+  Future<void> openProjectContextMenu(
+    WidgetTester tester,
+    String projectName,
+  ) async {
+    await tester.tap(
+      find.widgetWithText(ListTile, projectName),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+  }
 
   (int, int) variantActionCounts() => (
     newVariantAction().evaluate().length,
@@ -881,7 +922,7 @@ void main() {
     await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(controller.testVsCode.launchCount, 1);
+    expect(controller.testVsCode.launchCount, 0);
   });
 
   testWidgets('GUIDED-17..22 generated names display prefix with one space', (
@@ -1535,6 +1576,358 @@ void main() {
       ]);
     },
   );
+
+  group('CONTEXT-MENU-RED', () {
+    testWidgets(
+      'PiD right-click selects Original and shows the two-item menu in order',
+      (WidgetTester tester) async {
+        final (Lesson, Project, Project) prepared =
+            await prepareLessonWithVariant(
+              tester,
+              'c01_p220_a_context_original',
+            );
+        controller.selectedProject = prepared.$3;
+        await pumpPage(tester);
+
+        await openProjectContextMenu(tester, 'Original');
+
+        expect(controller.selectedProject?.id, prepared.$2.id);
+        expect(contextMenuItems(), findsNWidgets(2));
+        expect(contextMenuLabels(tester), <String>[
+          'Open in VS Code',
+          'New Program Variant',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'PiD right-click selects a variant and shows the four-item menu in order',
+      (WidgetTester tester) async {
+        final (Lesson, Project, Project) prepared =
+            await prepareLessonWithVariant(
+              tester,
+              'c01_p221_a_context_variant',
+            );
+        await pumpPage(tester);
+
+        await openProjectContextMenu(tester, prepared.$3.displayName);
+        expect(contextMenuItems(), findsNWidgets(4));
+        expect(controller.selectedProject?.id, prepared.$3.id);
+        expect(contextMenuLabels(tester), <String>[
+          'Open in VS Code',
+          'New Program Variant',
+          'Rename Program Variant',
+          'Delete Program Variant',
+        ]);
+        await tester.tap(contextMenuAction('New Program Variant'));
+        await tester.pumpAndSettle();
+        expect(controller.selectedProject?.id, prepared.$3.id);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'My Lessons right-click menus match Original and variant eligibility',
+      (WidgetTester tester) async {
+        final CustomLesson lesson = (await tester.runAsync(
+          () => controller.customLessons.createLesson(
+            'Context custom',
+            'Original',
+          ),
+        ))!;
+        final Project variant = (await tester.runAsync(
+          () => controller.customLessons.createVariant(
+            lesson.projects.single,
+            'Context variant',
+          ),
+        ))!;
+        final List<Project> discovered = (await tester.runAsync(
+          () => controller.customLessons.discoverProjects(lesson),
+        ))!;
+        controller
+          ..tab = LessonTab.myLessons
+          ..availableCustomLessons = <CustomLesson>[lesson]
+          ..selectedCustomLesson = lesson
+          ..availableCustomProjects = discovered
+          ..selectedCustomProject = variant;
+        await pumpPage(tester);
+
+        await openProjectContextMenu(tester, 'Original');
+        expect(contextMenuItems(), findsNWidgets(2));
+        expect(controller.selectedCustomProject?.isOriginal, isTrue);
+        expect(contextMenuLabels(tester), <String>[
+          'Open in VS Code',
+          'New Program Variant',
+        ]);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        await openProjectContextMenu(tester, variant.displayName);
+        expect(contextMenuItems(), findsNWidgets(4));
+        expect(controller.selectedCustomProject?.id, variant.id);
+        expect(contextMenuLabels(tester), <String>[
+          'Open in VS Code',
+          'New Program Variant',
+          'Rename Program Variant',
+          'Delete Program Variant',
+        ]);
+        await tester.tap(contextMenuAction('New Program Variant'));
+        await tester.pumpAndSettle();
+        expect(controller.selectedCustomProject?.id, variant.id);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'PiD menu actions use the clicked project and existing dialogs',
+      (WidgetTester tester) async {
+        final (Lesson, Project, Project) prepared =
+            await prepareLessonWithVariant(
+              tester,
+              'c01_p222_a_context_actions',
+            );
+        controller.selectedProject = prepared.$2;
+        await pumpPage(tester);
+        final Map<String, String> before = await snapshotTree(
+          tester,
+          fixture.root,
+        );
+
+        await openProjectContextMenu(tester, prepared.$3.displayName);
+        expect(contextMenuItems(), findsNWidgets(4));
+        await tester.tap(find.text('New Program Variant'));
+        await tester.pumpAndSettle();
+        expect(contextMenuItems(), findsNothing);
+        expect(controller.selectedProject?.id, prepared.$3.id);
+        expect(find.text('New Program Variant'), findsWidgets);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        await openProjectContextMenu(tester, prepared.$3.displayName);
+        await tester.tap(contextMenuAction('Rename Program Variant'));
+        await tester.pumpAndSettle();
+        expect(find.text('Rename Program Variant'), findsWidgets);
+        expect(controller.selectedProject?.id, prepared.$3.id);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        await openProjectContextMenu(tester, prepared.$3.displayName);
+        await tester.tap(contextMenuAction('Delete Program Variant'));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete Program Variant'), findsWidgets);
+        expect(controller.selectedProject?.id, prepared.$3.id);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(await snapshotTree(tester, fixture.root), before);
+      },
+    );
+
+    testWidgets(
+      'Original context-menu Open uses unknown activity authorization',
+      (WidgetTester tester) async {
+        final (Lesson, Project, Project) prepared =
+            await prepareLessonWithVariant(
+              tester,
+              'c01_p227_a_context_original_unknown',
+            );
+        controller.selectedProject = prepared.$3;
+        await pumpPage(tester);
+        final Map<String, String> before = await snapshotTree(
+          tester,
+          fixture.root,
+        );
+        final List<bool> authorizations = <bool>[];
+        controller.restoreHandler = (bool allowUnknown) async {
+          expect(controller.selectedProject?.id, prepared.$2.id);
+          authorizations.add(allowUnknown);
+        };
+
+        await openProjectContextMenu(tester, 'Original');
+        expect(controller.selectedProject?.id, prepared.$2.id);
+        expect(
+          controller.selectedProjectActivity,
+          ProjectActivityState.unknown,
+        );
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Restore despite uncertain activity?'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(authorizations, isEmpty);
+        expect(controller.testVsCode.launchCount, 0);
+        expect(await snapshotTree(tester, fixture.root), before);
+
+        await openProjectContextMenu(tester, 'Original');
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Restore despite uncertain activity?'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Restore Anyway & Open'));
+        await tester.pumpAndSettle();
+        expect(authorizations, <bool>[true]);
+        expect(controller.selectedProject?.id, prepared.$2.id);
+        expect(controller.testVsCode.launchCount, 0);
+
+        await openProjectContextMenu(tester, 'Original');
+        controller.selectedProjectActivity = ProjectActivityState.active;
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+        expect(authorizations, <bool>[true]);
+        expect(controller.testVsCode.launchCount, 0);
+      },
+    );
+
+    testWidgets(
+      'Original Open restores without discard confirmation and blocks unsafe use',
+      (WidgetTester tester) async {
+        final (Lesson, Project) prepared = await prepareRealLesson(
+          tester,
+          'c01_p223_a_context_original_open',
+        );
+        await pumpPage(tester);
+        var restoreCalls = 0;
+        controller.restoreHandler = (bool allowUnknown) async {
+          expect(allowUnknown, isFalse);
+          if (controller.selectedProjectActivity !=
+              ProjectActivityState.active) {
+            restoreCalls++;
+          }
+        };
+
+        await openProjectContextMenu(tester, 'Original');
+        expect(contextMenuItems(), findsNWidgets(2));
+        controller.selectedProjectActivity = ProjectActivityState.inactive;
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+        expect(restoreCalls, 1);
+        expect(controller.testVsCode.launchCount, 0);
+        expect(find.text('Restore Original Lesson?'), findsNothing);
+
+        await openProjectContextMenu(tester, 'Original');
+        expect(contextMenuItems(), findsNWidgets(2));
+        controller.selectedProjectActivity = ProjectActivityState.active;
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+        expect(restoreCalls, 1);
+        expect(controller.testVsCode.launchCount, 0);
+        expect(controller.selectedProject?.id, prepared.$2.id);
+      },
+    );
+
+    testWidgets(
+      'Original Open restores from current authoritative local source',
+      (WidgetTester tester) async {
+        controller = _ProjectSelectionController(
+          fixture,
+          _VsCode(),
+          projectStore: ProjectStore(
+            fixture.path,
+            activityMonitor: _InactiveActivity(),
+          ),
+        )..busy = false;
+        final (Lesson, Project) prepared = await prepareRealLesson(
+          tester,
+          'c01_p226_a_context_original_restore',
+        );
+        final File authoritative = File(
+          p.join(prepared.$1.directory.path, 'src', 'app.d'),
+        );
+        await tester.runAsync(
+          () => authoritative.writeAsString('// current local Original\n'),
+        );
+        await tester.runAsync(
+          () => prepared.$2.sourceFile.writeAsString(
+            '// stale Original working copy\n',
+          ),
+        );
+        makeReadyToLaunch();
+        controller.selectedProjectActivity = ProjectActivityState.inactive;
+        await pumpPage(tester);
+
+        await openProjectContextMenu(tester, 'Original');
+        expect(contextMenuItems(), findsNWidgets(2));
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        final Project restored = (await tester.runAsync(
+          () => controller.projects.restoreDefinitiveSandbox(
+            prepared.$1,
+            prepareStagedProject: (_) async {},
+          ),
+        ))!;
+
+        expect(
+          await tester.runAsync(() => restored.sourceFile.readAsString()),
+          '// current local Original\n',
+        );
+        expect(
+          await tester.runAsync(() => authoritative.readAsString()),
+          '// current local Original\n',
+        );
+      },
+    );
+
+    testWidgets(
+      'non-Original Open launches clicked edits without restoration',
+      (WidgetTester tester) async {
+        final (Lesson, Project, Project) prepared =
+            await prepareLessonWithVariant(
+              tester,
+              'c01_p224_a_context_variant_open',
+            );
+        await tester.runAsync(
+          () =>
+              prepared.$3.sourceFile.writeAsString('preserved variant edit\n'),
+        );
+        var restoreCalls = 0;
+        String? launchedId;
+        controller.restoreHandler = (bool allowUnknown) async {
+          restoreCalls++;
+        };
+        controller.launchHandler = () async {
+          launchedId = controller.selectedProject?.id;
+        };
+        await pumpPage(tester);
+
+        await openProjectContextMenu(tester, prepared.$3.displayName);
+        expect(contextMenuItems(), findsNWidgets(4));
+        await tester.tap(contextMenuAction('Open in VS Code'));
+        await tester.pumpAndSettle();
+
+        expect(restoreCalls, 0);
+        expect(launchedId, prepared.$3.id);
+        expect(
+          await tester.runAsync(() => prepared.$3.sourceFile.readAsString()),
+          'preserved variant edit\n',
+        );
+      },
+    );
+
+    testWidgets('right-click menu dismissal leaves selection unchanged', (
+      WidgetTester tester,
+    ) async {
+      final (Lesson, Project, Project) prepared =
+          await prepareLessonWithVariant(tester, 'c01_p225_a_context_dismiss');
+      controller.selectedProject = prepared.$2;
+      await pumpPage(tester);
+
+      await openProjectContextMenu(tester, prepared.$3.displayName);
+      expect(contextMenuItems(), findsNWidgets(4));
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      expect(contextMenuItems(), findsNothing);
+      expect(controller.selectedProject?.id, prepared.$3.id);
+    });
+  });
 
   testWidgets('NAME-01..18 filters ordinary typing using the ASCII contract', (
     WidgetTester tester,
