@@ -31,18 +31,23 @@ class ProjectSequenceStore {
     return prefix;
   }
 
-  Future<String> nextPrefixForPreview() async {
+  Future<String> nextPrefixForPreview({
+    Future<int> Function()? highestSurvivingSequence,
+  }) async {
     final _SequenceState state = await _readState();
     if (state.pending != null) {
       return prefixForSequence(state.pending!.sequence);
     }
-    if (state.lastSequence >= maximumProjects) {
+    final int sequence = highestSurvivingSequence == null
+        ? state.lastSequence
+        : await highestSurvivingSequence();
+    if (sequence >= maximumProjects) {
       throw const PidException(
         'This lesson has reached its project limit.',
         'A lesson can contain at most 702 user-defined projects.',
       );
     }
-    return prefixForSequence(state.lastSequence + 1);
+    return prefixForSequence(sequence + 1);
   }
 
   String nextPrefixForPreviewSync() {
@@ -103,6 +108,7 @@ class ProjectSequenceStore {
     required String Function() createProjectId,
     required void Function(String id) validateProjectId,
     required String Function(int sequence) nameForSequence,
+    required Future<int> Function() highestSurvivingSequence,
     required Future<void> Function(String name) ensureNameAvailable,
     required Future<void> Function(
       Directory stagingDirectory,
@@ -134,16 +140,22 @@ class ProjectSequenceStore {
       await lock.lock(FileLock.exclusive);
       locked = true;
 
-      _SequenceState state = await _readState();
-      state = await _recoverPending(state);
-      if (state.lastSequence >= maximumProjects) {
+      await _recoverPending(await _readState());
+      final int previousSequence = await highestSurvivingSequence();
+      if (previousSequence < 0 || previousSequence > maximumProjects) {
+        throw PidException(
+          'The surviving project sequence is invalid.',
+          'Highest sequence: $previousSequence',
+        );
+      }
+      if (previousSequence >= maximumProjects) {
         throw const PidException(
           'This lesson has reached its project limit.',
           'A lesson can contain at most 702 user-defined projects.',
         );
       }
 
-      final int sequence = state.lastSequence + 1;
+      final int sequence = previousSequence + 1;
       final String projectName = nameForSequence(sequence);
       await ensureNameAvailable(projectName);
 
@@ -160,13 +172,13 @@ class ProjectSequenceStore {
 
       final _PendingProject pending = _PendingProject(
         sequence: sequence,
-        previousSequence: state.lastSequence,
+        previousSequence: previousSequence,
         projectId: projectId,
         projectName: projectName,
         transactionId: _newId(),
       );
       await _writeState(
-        _SequenceState(lastSequence: state.lastSequence, pending: pending),
+        _SequenceState(lastSequence: previousSequence, pending: pending),
       );
 
       var stagingCreated = false;
@@ -201,7 +213,7 @@ class ProjectSequenceStore {
         }
         if (rollbackError == null) {
           try {
-            await _writeState(_SequenceState(lastSequence: state.lastSequence));
+            await _writeState(_SequenceState(lastSequence: previousSequence));
           } catch (stateError) {
             rollbackError = stateError;
           }

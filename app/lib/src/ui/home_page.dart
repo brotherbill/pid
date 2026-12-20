@@ -1976,14 +1976,6 @@ class _VariantActions extends StatelessWidget {
               icon: const Icon(Icons.delete_outline),
             ),
           ],
-          if (selected != null && selected.isOriginal)
-            IconButton(
-              tooltip: 'Delete Program Variant\nDelete Original',
-              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-              padding: EdgeInsets.zero,
-              onPressed: null,
-              icon: const Icon(Icons.delete_outline),
-            ),
         ],
       ),
     );
@@ -2115,9 +2107,8 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
     text: widget.initialName,
   );
 
-  String _submittedName(String value) => widget.action == _VariantAction.create
-      ? ProjectNameRules.trimTrailingSpaces(value)
-      : value;
+  String _submittedName(String value) =>
+      ProjectNameRules.trimTrailingSpaces(value);
 
   @override
   void dispose() {
@@ -2129,14 +2120,12 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
   Widget build(BuildContext context) {
     final int? maximumLength = widget.prefix == null
         ? null
-        : widget.action == _VariantAction.create
-        ? ProjectNameRules.maximumDescriptionLength(widget.prefix!.length)
-        : ProjectNameRules.maximumFullNameLength - widget.prefix!.length - 1;
+        : ProjectNameRules.maximumDescriptionLength(widget.prefix!.length);
     return AlertDialog(
       title: Text(
         widget.action == _VariantAction.create
             ? 'New Program Variant'
-            : 'Rename Variant',
+            : 'Rename Program Variant',
       ),
       content: SizedBox(
         width: 744,
@@ -2168,8 +2157,9 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
                         : <TextInputFormatter>[
                             _ProjectDescriptionInputFormatter(
                               maximumLength: maximumLength,
-                              allowSpaces:
-                                  widget.action == _VariantAction.create,
+                              allowSpaces: true,
+                              rejectConsecutiveSpaces:
+                                  widget.action == _VariantAction.rename,
                             ),
                           ],
                     decoration: const InputDecoration(
@@ -2210,16 +2200,39 @@ class _ProjectDescriptionInputFormatter extends TextInputFormatter {
   const _ProjectDescriptionInputFormatter({
     required this.maximumLength,
     required this.allowSpaces,
+    required this.rejectConsecutiveSpaces,
   });
 
   final int maximumLength;
   final bool allowSpaces;
+  final bool rejectConsecutiveSpaces;
 
   @override
   TextEditingValue formatEditUpdate(
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
+    if (rejectConsecutiveSpaces &&
+        oldValue.selection.isValid &&
+        !oldValue.selection.isCollapsed) {
+      final String deleted = oldValue.text.replaceRange(
+        oldValue.selection.start,
+        oldValue.selection.end,
+        '',
+      );
+      if (newValue.text == deleted) {
+        final int boundary = oldValue.selection.start;
+        if (boundary > 0 &&
+            boundary < deleted.length &&
+            deleted[boundary - 1] == ' ' &&
+            deleted[boundary] == ' ') {
+          return TextEditingValue(
+            text: deleted.replaceRange(boundary - 1, boundary + 1, ' '),
+            selection: TextSelection.collapsed(offset: boundary),
+          );
+        }
+      }
+    }
     if (newValue.text.length > maximumLength ||
         !_isValidDescriptiveText(newValue.text)) {
       return oldValue;
@@ -2235,6 +2248,9 @@ class _ProjectDescriptionInputFormatter extends TextInputFormatter {
       return false;
     }
     if (allowSpaces) {
+      if (rejectConsecutiveSpaces && value.contains('  ')) {
+        return false;
+      }
       try {
         ProjectNameRules.validateDescriptiveName(
           ProjectNameRules.trimTrailingSpaces(value),

@@ -180,11 +180,16 @@ class CustomLessonStore {
 
   Future<String> nextVariantPrefix(Project selected) async {
     _validateId(selected.originLessonId);
-    final Directory lessonDirectory = selected.directory.parent;
+    final CustomLesson lesson = await _lessonForProject(selected);
     return ProjectSequenceStore(
-      lessonDirectory,
+      lesson.directory,
       lessonId: selected.originLessonId,
-    ).nextPrefixForPreviewSync();
+    ).nextPrefixForPreview(
+      highestSurvivingSequence: () async {
+        final CustomLesson persisted = await _lessonForProject(selected);
+        return _highestSurvivingSequence(persisted);
+      },
+    );
   }
 
   Future<DateTime> recordOpened(Project project) async {
@@ -265,7 +270,7 @@ class CustomLessonStore {
     );
     final String normalizedName = ProjectNameRules.validateDescriptiveName(
       requestedName,
-      prefixLength: sequenceStore.nextPrefixForPreviewSync().length,
+      prefixLength: 1,
     );
     late DateTime createdAt;
     try {
@@ -281,6 +286,10 @@ class CustomLessonStore {
             prefixLength: prefix.length,
           );
           return '$prefix $description';
+        },
+        highestSurvivingSequence: () async {
+          lesson = await _lessonForProject(selected);
+          return _highestSurvivingSequence(lesson);
         },
         ensureNameAvailable: (_) async {
           lesson = await _lessonForProject(selected);
@@ -503,6 +512,15 @@ class CustomLessonStore {
       );
     }
   }
+
+  int _highestSurvivingSequence(CustomLesson lesson) => lesson.projects.fold(
+    0,
+    (int highest, Project project) =>
+        project.allocatedSequence == null ||
+            project.allocatedSequence! <= highest
+        ? highest
+        : project.allocatedSequence!,
+  );
 
   Future<Project> _readProject(Directory directory, String lessonId) async {
     final File manifest = File(p.join(directory.path, projectManifestFileName));

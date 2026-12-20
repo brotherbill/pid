@@ -294,26 +294,6 @@ void main() {
     ),
   ];
 
-  Future<void> seedSequence(
-    _ProjectCollection collection,
-    int lastSequence,
-  ) async {
-    await collection.sequenceDirectory.create(recursive: true);
-    await File(
-      p.join(
-        collection.sequenceDirectory.path,
-        ProjectSequenceStore.stateFileName,
-      ),
-    ).writeAsString(
-      jsonEncode(<String, Object?>{
-        'schemaVersion': 1,
-        'lessonId': collection.original.originLessonId,
-        'lastSequence': lastSequence,
-        'pending': null,
-      }),
-    );
-  }
-
   Future<void> seedPendingSequence(
     _ProjectCollection collection, {
     required int sequence,
@@ -662,7 +642,13 @@ void main() {
             collection.original,
             fortyCharacters,
           );
-          await seedSequence(collection, 26);
+          await collection.seed(
+            collection.original,
+            'prefix-z-limit',
+            'Z Boundary',
+            26,
+            allocated: true,
+          );
           final Project twoLetters = await collection.create(
             oneLetter,
             fortyCharacters,
@@ -689,10 +675,21 @@ void main() {
             'First',
           );
           final Project second = await collection.create(first, 'Second');
-          await seedSequence(collection, 25);
-          final Project z = await collection.create(second, 'Zed');
+          final Project z = await collection.seed(
+            collection.original,
+            'prefix-z-capacity',
+            'Z Zed',
+            26,
+            allocated: true,
+          );
           final Project aa = await collection.create(z, 'AfterZ');
-          await seedSequence(collection, 701);
+          await collection.seed(
+            collection.original,
+            'prefix-zy-capacity',
+            'ZY Boundary',
+            701,
+            allocated: true,
+          );
           final Project zz = await collection.create(aa, 'Last');
 
           var overflowRejected = false;
@@ -812,21 +809,19 @@ void main() {
       });
 
       test('allows 40 user characters with a two-letter prefix', () async {
-        await seedSequence(collection, 26);
+        await collection.seed(
+          collection.original,
+          'prefix-z-max-name',
+          'Z Boundary',
+          26,
+          allocated: true,
+        );
+        final Map<String, String> before = await snapshot(fixture.root);
         await expectLater(
           collection.create(collection.original, 'x' * 41),
           throwsA(isA<PidException>()),
         );
-        final Map<String, Object?> state = jsonDecode(
-          await File(
-            p.join(
-              collection.sequenceDirectory.path,
-              ProjectSequenceStore.stateFileName,
-            ),
-          ).readAsString(),
-        ) as Map<String, Object?>;
-        expect(state['lastSequence'], 26);
-        expect(state['pending'], isNull);
+        expect(sameSnapshot(await snapshot(fixture.root), before), isTrue);
 
         final Project maximum = await collection.create(
           collection.original,
@@ -933,10 +928,12 @@ void main() {
           );
           assigned.add(first.name);
 
-          await seedSequence(collection, 25);
-          final Project z = await collection.create(
+          final Project z = await collection.seed(
             collection.original,
-            'zulu',
+            'prefix-z-transition',
+            'Z zulu',
+            26,
+            allocated: true,
           );
           assigned.add(z.name);
           final Project aa = await collection.create(z, 'afterZ');
@@ -944,17 +941,26 @@ void main() {
           final Project ab = await collection.create(aa, 'afterAA');
           assigned.add(ab.name);
 
-          await seedSequence(collection, 51);
-          final Project az = await collection.create(
+          final Project ay = await collection.seed(
             collection.original,
-            'afterAZ',
+            'prefix-ay-transition',
+            'AY Boundary',
+            51,
+            allocated: true,
           );
+          final Project az = await collection.create(ay, 'afterAZ');
           assigned.add(az.name);
           final Project ba = await collection.create(az, 'afterBA');
           assigned.add(ba.name);
 
-          await seedSequence(collection, 701);
-          final Project zz = await collection.create(ba, 'last');
+          final Project zy = await collection.seed(
+            collection.original,
+            'prefix-zy-transition',
+            'ZY Boundary',
+            701,
+            allocated: true,
+          );
+          final Project zz = await collection.create(zy, 'last');
           assigned.add(zz.name);
 
           final Map<String, String> atCapacity = await snapshot(fixture.root);
@@ -1054,26 +1060,95 @@ void main() {
         );
       });
 
-      test('does not reuse a deleted prefix', () async {
-        final Project first = await collection.create(
-          collection.original,
-          'first',
-        );
-        final Project deleted = await collection.create(
-          collection.original,
-          'deleted',
-        );
-        await collection.delete(deleted);
-        final Project next = await collection.create(
-          collection.original,
-          'next',
-        );
+      test(
+        'PREFIX-01..08 uses the successor of the highest surviving prefix',
+        () async {
+          final Project first = await collection.create(
+            collection.original,
+            'First',
+          );
+          final Project second = await collection.create(
+            collection.original,
+            'Second',
+          );
+          final Project fourth = await collection.seed(
+            collection.original,
+            'prefix-fourth',
+            'D Fourth',
+            4,
+            allocated: true,
+          );
+          final Project fifth = await collection.seed(
+            collection.original,
+            'prefix-fifth',
+            'E Fifth',
+            5,
+            allocated: true,
+          );
+          final List<(String, String, String)> survivingIdentity =
+              <(String, String, String)>[
+                (first.id, first.name, first.directory.path),
+                (second.id, second.name, second.directory.path),
+                (fourth.id, fourth.name, fourth.directory.path),
+                (fifth.id, fifth.name, fifth.directory.path),
+              ];
+          final Project sixth = await collection.create(
+            collection.original,
+            'Sixth',
+          );
+          await collection.delete(sixth);
+          final Project reusedSixth = await collection.create(
+            collection.original,
+            'Sixth again',
+          );
 
-        expect(first.name, 'A first');
-        expect(deleted.name, 'B deleted');
-        expect(next.name, 'C next');
-        expect(await deleted.directory.exists(), isFalse);
-      });
+          expect(
+            <String>[
+              ...survivingIdentity.map((record) => record.$2),
+              sixth.name,
+              reusedSixth.name,
+            ],
+            <String>[
+              'A First',
+              'B Second',
+              'D Fourth',
+              'E Fifth',
+              'F Sixth',
+              'F Sixth again',
+            ],
+          );
+          expect(await sixth.directory.exists(), isFalse);
+          expect((await collection.discover()).first.isOriginal, isTrue);
+          expect((await collection.discover())[1].name, 'F Sixth again');
+
+          await collection.delete(reusedSixth);
+          await collection.delete(fifth);
+          await collection.delete(fourth);
+          final Project third = await collection.create(
+            collection.original,
+            'Third',
+          );
+          final List<Project> after = await collection.discover();
+
+          expect(third.name, 'C Third');
+          expect(after.first.isOriginal, isTrue);
+          expect(after.skip(1).map((Project project) => project.name), <String>[
+            'C Third',
+            'B Second',
+            'A First',
+          ]);
+          for (final (String id, String name, String directoryPath)
+              in survivingIdentity.take(2)) {
+            final Project survivor = after.singleWhere(
+              (Project project) => project.id == id,
+            );
+            expect(
+              (survivor.id, survivor.name, survivor.directory.path),
+              (id, name, directoryPath),
+            );
+          }
+        },
+      );
 
       test(
         'ORDER-05..06 deletion and restart retain descending list order',
@@ -1219,6 +1294,7 @@ void main() {
             projectId,
             'A_Published',
             1,
+            allocated: true,
           );
           await seedPendingSequence(
             collection,
@@ -1338,15 +1414,15 @@ void main() {
           );
           final Project renamed = await collection.rename(
             target,
-            'MiXeD_Name9',
+            'MiXeD Name9',
           );
 
-          expect(renamed.name, 'A MiXeD_Name9');
+          expect(renamed.name, 'A MiXeD Name9');
           expect(
             (await collection.discover())
                 .singleWhere((Project project) => project.id == target.id)
                 .name,
-            'A MiXeD_Name9',
+            'A MiXeD Name9',
           );
         },
       );
@@ -1397,10 +1473,10 @@ void main() {
 
           final Project renamed = await collection.rename(
             target,
-            'Changed_Description',
+            'Changed Description',
           );
 
-          expect(renamed.name, 'E Changed_Description');
+          expect(renamed.name, 'E Changed Description');
           expect(renamed.id, id);
           expect(renamed.directory.path, directory);
           expect(await renamed.sourceFile.readAsString(), source);
@@ -1408,7 +1484,7 @@ void main() {
       );
 
       test(
-        'RENAME-09 accepts 37 description characters under a two-letter prefix',
+        'RENAME-09 accepts 40 description characters with a two-letter prefix',
         () async {
           final Project target = await collection.seed(
             collection.original,
@@ -1417,35 +1493,32 @@ void main() {
             27,
             allocated: true,
           );
-          final String description = 'A' * 37;
+          final String description = 'A' * 40;
 
           final Project renamed = await collection.rename(target, description);
 
           expect(renamed.name, 'AA $description');
-          expect(renamed.name.length, 40);
+          expect(renamed.name.length, 43);
         },
       );
 
-      test(
-        'RENAME-10 rejects 38 characters under a two-letter prefix atomically',
-        () async {
-          final Project target = await collection.seed(
-            collection.original,
-            'prefix-aa-overflow',
-            'AA_Before',
-            27,
-            allocated: true,
-          );
-          final Map<String, String> before = await snapshot(fixture.root);
+      test('RENAME-10 rejects 41 description characters atomically', () async {
+        final Project target = await collection.seed(
+          collection.original,
+          'prefix-aa-overflow',
+          'AA_Before',
+          27,
+          allocated: true,
+        );
+        final Map<String, String> before = await snapshot(fixture.root);
 
-          await expectLater(
-            collection.rename(target, 'A' * 38),
-            throwsA(isA<PidException>()),
-          );
+        await expectLater(
+          collection.rename(target, 'A' * 41),
+          throwsA(isA<PidException>()),
+        );
 
-          expect(await snapshot(fixture.root), before);
-        },
-      );
+        expect(await snapshot(fixture.root), before);
+      });
 
       test('RENAME-11 does not rename Original', () async {
         final Map<String, String> before = await snapshot(fixture.root);
@@ -1484,11 +1557,10 @@ void main() {
         'a' * 41,
         '_Name',
         '1Name',
-        'Two Words',
         'Two-Words',
         'Name_',
         ' Name',
-        'Name ',
+        'Two  Words',
         'Nämé',
       ]) {
         test(

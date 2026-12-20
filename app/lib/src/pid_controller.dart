@@ -5,6 +5,7 @@ import 'custom_lesson_store.dart';
 import 'lesson_repository.dart';
 import 'models.dart';
 import 'project_store.dart';
+import 'project_sequence_store.dart';
 import 'repository_locator.dart';
 import 'settings_repository.dart';
 import 'vscode_integration.dart';
@@ -360,10 +361,20 @@ class PidController extends ChangeNotifier {
         'Choose Original or an existing project as the source.',
       );
     }
-    if (tab == LessonTab.pidLessons) {
-      return projects.nextVariantPrefix(source);
+    final List<Project> visible = tab == LessonTab.pidLessons
+        ? availableProjects
+        : availableCustomProjects;
+    final int highest = visible.fold<int>(0, (int sequence, Project project) {
+      final int candidate = project.allocatedSequence ?? 0;
+      return candidate > sequence ? candidate : sequence;
+    });
+    if (highest >= ProjectSequenceStore.maximumProjects) {
+      throw const PidException(
+        'This lesson has reached its project limit.',
+        'A lesson can contain at most 702 user-defined projects.',
+      );
     }
-    return customLessons.nextVariantPrefix(source);
+    return ProjectSequenceStore.prefixForSequence(highest + 1);
   }
 
   Future<void> createVariant(String name) async {

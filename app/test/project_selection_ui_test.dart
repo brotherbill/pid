@@ -70,6 +70,7 @@ class _ProjectSelectionController extends PidController {
   final Map<String, Completer<void>> projectLoads = <String, Completer<void>>{};
   int lessonSelectionGeneration = 0;
   Future<void> Function(String name)? createVariantHandler;
+  Future<void> Function(String name)? renameVariantHandler;
   Future<void> Function()? launchHandler;
   Future<void> Function(bool allowUnknown)? restoreHandler;
   Future<bool> Function(String chapter)? chapterChangeHandler;
@@ -91,6 +92,16 @@ class _ProjectSelectionController extends PidController {
       return;
     }
     await super.createVariant(name);
+  }
+
+  @override
+  Future<void> renameVariant(String name) async {
+    final Future<void> Function(String name)? handler = renameVariantHandler;
+    if (handler != null) {
+      await handler(name);
+      return;
+    }
+    await super.renameVariant(name);
   }
 
   @override
@@ -220,66 +231,45 @@ void main() {
     }))!;
   }
 
-  Future<void> seedProjectSequence(
+  Future<Project> seedSurvivingProject(
     WidgetTester tester,
     Lesson lesson,
-    int lastSequence,
+    int sequence,
+    String description,
   ) async {
-    await tester.runAsync(() async {
+    return (await tester.runAsync(() async {
+      final String id = 'seed-surviving-$sequence';
       final Directory directory = Directory(
-        p.join(controller.projects.variantsDirectory.path, lesson.id),
+        p.join(controller.projects.variantsDirectory.path, lesson.id, id),
       );
-      await directory.create(recursive: true);
-      await File(p.join(directory.path, ProjectSequenceStore.stateFileName))
+      await Directory(p.join(directory.path, 'src')).create(recursive: true);
+      await File(p.join(lesson.directory.path, 'src', 'app.d'))
+          .copy(p.join(directory.path, 'src', 'app.d'));
+      final String prefix = ProjectSequenceStore.prefixForSequence(sequence);
+      final Project project = Project(
+        id: id,
+        name: '$prefix $description',
+        originLessonId: lesson.id,
+        createdAt: DateTime.utc(2026, 1, sequence),
+        kind: ProjectKind.saved,
+        directory: directory,
+        allocatedSequence: sequence,
+      );
+      await File(p.join(directory.path, ProjectStore.manifestFileName))
           .writeAsString(
             jsonEncode(<String, Object?>{
               'schemaVersion': 1,
-              'lessonId': lesson.id,
-              'lastSequence': lastSequence,
-              'pending': null,
+              'id': project.id,
+              'name': project.name,
+              'originLessonId': project.originLessonId,
+              'createdAt': project.createdAt.toIso8601String(),
+              'kind': project.kind.name,
+              'isOriginal': false,
+              'allocatedSequence': sequence,
             }),
           );
-      await File(p.join(directory.path, ProjectSequenceStore.lockFileName))
-          .create();
-    });
-  }
-
-  Future<void> seedSequenceAt(
-    WidgetTester tester,
-    Directory directory,
-    String lessonId,
-    int lastSequence,
-  ) async {
-    await tester.runAsync(() async {
-      await directory.create(recursive: true);
-      await File(p.join(directory.path, ProjectSequenceStore.stateFileName))
-          .writeAsString(
-            jsonEncode(<String, Object?>{
-              'schemaVersion': 1,
-              'lessonId': lessonId,
-              'lastSequence': lastSequence,
-              'pending': null,
-            }),
-          );
-      final File lock = File(
-        p.join(directory.path, ProjectSequenceStore.lockFileName),
-      );
-      if (!await lock.exists()) {
-        await lock.create();
-      }
-    });
-  }
-
-  Future<Map<String, Object?>> readSequenceState(
-    WidgetTester tester,
-    Directory directory,
-  ) async {
-    final String contents = (await tester.runAsync(
-      () =>
-          File(p.join(directory.path, ProjectSequenceStore.stateFileName))
-              .readAsString(),
-    ))!;
-    return Map<String, Object?>.from(jsonDecode(contents) as Map);
+      return project;
+    }))!;
   }
 
   Future<void> typeWithKeyboard(
@@ -289,10 +279,7 @@ void main() {
     LogicalKeyboardKey key,
   ) async {
     final EditableTextState editable = tester.state<EditableTextState>(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(EditableText),
-      ),
+      find.descendant(of: field, matching: find.byType(EditableText)),
     );
     if (!editable.widget.focusNode.hasFocus) {
       await tester.tap(field);
@@ -399,6 +386,34 @@ void main() {
       await tester.tap(find.byTooltip('New Program Variant\nbased on $name'));
     }
     await tester.pumpAndSettle();
+  }
+
+  Future<void> settleVariantCallback(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump();
+  }
+
+  Future<(Lesson, Project, Project)> prepareRenameTarget(
+    WidgetTester tester,
+    String lessonId,
+    String description,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      lessonId,
+    );
+    return (await tester.runAsync(() async {
+      final Project variant = await controller.projects.createVariant(
+        prepared.$2,
+        description,
+      );
+      controller
+        ..availableProjects = await controller.projects.discoverProjects(
+          prepared.$1,
+        )
+        ..selectedProject = variant;
+      return (prepared.$1, prepared.$2, variant);
+    }))!;
   }
 
   Future<Map<String, String>> snapshotTree(
@@ -1204,11 +1219,11 @@ void main() {
     expect(find.byTooltip('Rename Program Variant'), findsNothing);
     expect(
       find.byTooltip('Delete Program Variant\nDelete Original'),
-      findsOneWidget,
+      findsNothing,
     );
   });
 
-  testWidgets('UI-01..02 hide edit and disable delete for Original', (
+  testWidgets('UI-01..02 hide edit and delete for Original', (
     WidgetTester tester,
   ) async {
     final (Lesson, Project, Project) prepared = await prepareLessonWithVariant(
@@ -1236,7 +1251,7 @@ void main() {
           .isNotEmpty,
     };
 
-    expect(actionsOnOriginal, <String, bool>{'edit': false, 'delete': true});
+    expect(actionsOnOriginal, <String, bool>{'edit': false, 'delete': false});
     expect(actionsOnVariant, <String, bool>{'edit': true, 'delete': true});
   });
 
@@ -1287,21 +1302,30 @@ void main() {
         returnedOriginalHasEdit,
         returnedOriginalHasDelete,
       ],
-      <bool>[false, true, true, true, false, true],
+      <bool>[false, false, true, true, false, false],
     );
   });
 
-  testWidgets('UI-05 custom Original hides edit and disables delete', (
+  testWidgets('UI-05 custom action visibility follows Original selection', (
     WidgetTester tester,
   ) async {
     final CustomLesson lesson = (await tester.runAsync(
       () => controller.customLessons.createLesson('Custom actions', 'Original'),
     ))!;
+    final Project variant = (await tester.runAsync(
+      () => controller.customLessons.createVariant(
+        lesson.projects.single,
+        'Experiment',
+      ),
+    ))!;
+    final List<Project> projects = (await tester.runAsync(
+      () => controller.customLessons.discoverProjects(lesson),
+    ))!;
     controller
       ..tab = LessonTab.myLessons
       ..availableCustomLessons = <CustomLesson>[lesson]
       ..selectedCustomLesson = lesson
-      ..availableCustomProjects = lesson.projects
+      ..availableCustomProjects = projects
       ..selectedCustomProject = lesson.projects.single;
     await pumpPage(tester);
 
@@ -1309,15 +1333,20 @@ void main() {
     final Finder delete = find.byTooltip(
       'Delete Program Variant\nDelete Original',
     );
-    expect(delete, findsOneWidget);
+    expect(delete, findsNothing);
+
+    controller.selectedCustomProject = variant;
+    controller.notifyListeners();
+    await tester.pump();
     expect(
-      tester
-          .widget<IconButton>(
-            find.ancestor(of: delete, matching: find.byType(IconButton)),
-          )
-          .onPressed,
-      isNull,
+      tester.widget<IconButton>(deleteVariantAction()).onPressed,
+      isNotNull,
     );
+
+    controller.selectedCustomProject = lesson.projects.single;
+    controller.notifyListeners();
+    await tester.pump();
+    expect(deleteVariantAction(), findsNothing);
   });
 
   testWidgets(
@@ -1349,10 +1378,7 @@ void main() {
         tester.widget<IconButton>(newVariantAction()).onPressed,
         isNotNull,
       );
-      expect(
-        tester.widget<IconButton>(deleteVariantAction()).onPressed,
-        isNull,
-      );
+      expect(deleteVariantAction(), findsNothing);
 
       controller.selectedProject = prepared.$3;
       controller.notifyListeners();
@@ -1492,9 +1518,9 @@ void main() {
       observed.add(variantActionCounts());
 
       expect(observed, <(int, int)>[
-        (1, 1),
+        (1, 0),
         (0, 0),
-        (1, 1),
+        (1, 0),
         (0, 0),
         (0, 0),
         (1, 1),
@@ -1637,7 +1663,10 @@ void main() {
       tester,
       'c01_p009_a_name_two_letter_limit',
     );
-    await seedProjectSequence(tester, prepared.$1, 26);
+    await seedSurvivingProject(tester, prepared.$1, 26, 'Boundary');
+    controller.availableProjects = (await tester.runAsync(
+      () => controller.projects.discoverProjects(prepared.$1),
+    ))!;
     await pumpPage(tester);
     await openVariantDialog(tester);
     final String description = 'B' * 40;
@@ -1675,9 +1704,6 @@ void main() {
         tester,
         'c01_p${entry.$1.substring(5)}_a_diagnostic',
       );
-      if (entry.$4) {
-        await seedProjectSequence(tester, prepared.$1, 26);
-      }
       await pumpPage(tester);
       final Map<String, String> before = await snapshotTree(
         tester,
@@ -1731,11 +1757,7 @@ void main() {
   testWidgets('NAME-61A keyboard typing preserves the one-letter boundary', (
     WidgetTester tester,
   ) async {
-    final (Lesson, Project) prepared = await prepareRealLesson(
-      tester,
-      'c01_p028_a_name61a',
-    );
-    await seedProjectSequence(tester, prepared.$1, 3);
+    await prepareRealLesson(tester, 'c01_p028_a_name61a');
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
@@ -1764,7 +1786,10 @@ void main() {
       tester,
       'c01_p029_a_name61b',
     );
-    await seedProjectSequence(tester, prepared.$1, 26);
+    await seedSurvivingProject(tester, prepared.$1, 26, 'Boundary');
+    controller.availableProjects = (await tester.runAsync(
+      () => controller.projects.discoverProjects(prepared.$1),
+    ))!;
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
@@ -1790,7 +1815,6 @@ void main() {
     WidgetTester tester,
   ) async {
     await prepareRealLesson(tester, 'c01_p030_a_name61c');
-    await seedProjectSequence(tester, controller.selectedLesson!, 3);
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
@@ -1811,7 +1835,6 @@ void main() {
     'NAME-61D overlength selection replacement preserves text and selection',
     (WidgetTester tester) async {
       await prepareRealLesson(tester, 'c01_p031_a_name61d');
-      await seedProjectSequence(tester, controller.selectedLesson!, 3);
       await pumpPage(tester);
       await openVariantDialog(tester);
       final Finder field = variantNameField();
@@ -1838,7 +1861,6 @@ void main() {
     WidgetTester tester,
   ) async {
     await prepareRealLesson(tester, 'c01_p032_a_name61e');
-    await seedProjectSequence(tester, controller.selectedLesson!, 3);
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
@@ -1862,10 +1884,6 @@ void main() {
         tester,
         'c01_p033_a_name61f',
       );
-      final Directory sequenceDirectory = Directory(
-        p.join(controller.projects.variantsDirectory.path, prepared.$1.id),
-      );
-      await seedSequenceAt(tester, sequenceDirectory, prepared.$1.id, 3);
       final Map<String, String> before = await snapshotTree(
         tester,
         fixture.root,
@@ -1876,13 +1894,8 @@ void main() {
       final List<Project> projectsAfter = (await tester.runAsync(
         () => controller.projects.discoverProjects(prepared.$1),
       ))!;
-      final Map<String, Object?> sequence = await readSequenceState(
-        tester,
-        sequenceDirectory,
-      );
       expect(projectsAfter, hasLength(1));
       expect(projectsAfter.single.isOriginal, isTrue);
-      expect(sequence['lastSequence'], 3);
       expect(await snapshotTree(tester, fixture.root), before);
       expect(controller.error, isNotNull);
     },
@@ -1895,17 +1908,12 @@ void main() {
       tester,
       'c01_p034_a_name61g',
     );
-    final Directory ordinarySequence = Directory(
-      p.join(controller.projects.variantsDirectory.path, ordinary.$1.id),
-    );
-    await seedSequenceAt(tester, ordinarySequence, ordinary.$1.id, 3);
     final CustomLesson custom = (await tester.runAsync(
       () => controller.customLessons.createLesson(
         'NAME-61 custom store',
         'Original',
       ),
     ))!;
-    await seedSequenceAt(tester, custom.directory, custom.id, 3);
     final Map<String, String> before = await snapshotTree(tester, fixture.root);
 
     Object? ordinaryError;
@@ -1932,21 +1940,10 @@ void main() {
     final List<CustomLesson> customLessons = (await tester.runAsync(
       () => controller.customLessons.discoverLessons(),
     ))!;
-    final Map<String, Object?> ordinaryState = await readSequenceState(
-      tester,
-      ordinarySequence,
-    );
-    final Map<String, Object?> customState = await readSequenceState(
-      tester,
-      custom.directory,
-    );
-
     expect(ordinaryError, isA<Exception>());
     expect(customError, isA<Exception>());
     expect(ordinaryProjects, hasLength(1));
     expect(customLessons.single.projects, hasLength(1));
-    expect(ordinaryState['lastSequence'], 3);
-    expect(customState['lastSequence'], 3);
     expect(await snapshotTree(tester, fixture.root), before);
   });
 
@@ -1957,7 +1954,10 @@ void main() {
         tester,
         'c01_p035_a_name61h',
       );
-      await seedProjectSequence(tester, prepared.$1, 3);
+      await seedSurvivingProject(tester, prepared.$1, 3, 'Boundary');
+      controller.availableProjects = (await tester.runAsync(
+        () => controller.projects.discoverProjects(prepared.$1),
+      ))!;
       await pumpPage(tester);
       await openVariantDialog(tester);
       final Finder field = variantNameField();
@@ -2077,10 +2077,7 @@ void main() {
         (702, 'Last'),
       ];
       for (final (int sequence, String name) in sequenceNames) {
-        await seedProjectSequence(tester, prepared.$1, sequence - 1);
-        await tester.runAsync(
-          () => controller.projects.createVariant(prepared.$2, name),
-        );
+        await seedSurvivingProject(tester, prepared.$1, sequence, name);
       }
       final List<Project> discovered = (await tester.runAsync(
         () => controller.projects.discoverProjects(prepared.$1),
@@ -2151,6 +2148,309 @@ void main() {
     expect((text, prefixVisible), ('MixedCaseTest', true));
   });
 
+  group('RENAME-RED', () {
+    testWidgets('selection replacement rejects spaces and remains editable', (
+      WidgetTester tester,
+    ) async {
+      const String original = 'my next one and 9 another one';
+      final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+        tester,
+        'c01_p217_a_rename_red_selection_recovery',
+        original,
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+      const TextSelection selectedAnother = TextSelection(
+        baseOffset: 18,
+        extentOffset: 25,
+      );
+      input.selection = selectedAnother;
+      await tester.pump();
+
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: original.replaceRange(18, 25, '  '),
+          selection: const TextSelection.collapsed(offset: 20),
+        ),
+      );
+      await tester.pump();
+
+      expect(input.value.text, original);
+      expect(input.value.selection, selectedAnother);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pump();
+      expect(input.value.text, 'my next one and 9 one');
+      expect(input.value.selection, const TextSelection.collapsed(offset: 18));
+
+      input.value = const TextEditingValue(
+        text: original,
+        selection: selectedAnother,
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pump();
+      expect(input.value.text, 'my next one and 9 one');
+      expect(input.value.selection, const TextSelection.collapsed(offset: 18));
+
+      input.value = const TextEditingValue(
+        text: original,
+        selection: selectedAnother,
+      );
+      await tester.pump();
+      await typeWithKeyboard(tester, field, 'final', LogicalKeyboardKey.keyF);
+      expect(input.value.text, 'my next one and 9 final one');
+      expect(input.value.selection, const TextSelection.collapsed(offset: 23));
+
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await tester.pump();
+      expect(submittedName, 'my next one and 9 final one');
+      expect(controller.selectedProject?.id, prepared.$3.id);
+    });
+
+    testWidgets('rejects a second SPACE without blocking letters or digits', (
+      WidgetTester tester,
+    ) async {
+      await prepareRenameTarget(
+        tester,
+        'c01_p216_a_rename_red_repeated_space',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      await tester.enterText(field, 'Hello');
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Hello ',
+          selection: TextSelection.collapsed(offset: 6),
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(field).controller!.value,
+        const TextEditingValue(
+          text: 'Hello ',
+          selection: TextSelection.collapsed(offset: 6),
+        ),
+      );
+
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Hello  ',
+          selection: TextSelection.collapsed(offset: 7),
+        ),
+      );
+      await tester.pump();
+      final TextEditingValue afterRejectedSpace = tester
+          .widget<TextField>(field)
+          .controller!
+          .value;
+      expect(afterRejectedSpace.text, 'Hello ');
+      expect(
+        afterRejectedSpace.selection,
+        const TextSelection.collapsed(offset: 6),
+      );
+
+      String proposed = 'Hello ';
+      for (final String character in 'World2'.split('')) {
+        proposed += character;
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: proposed,
+            selection: TextSelection.collapsed(offset: proposed.length),
+          ),
+        );
+        await tester.pump();
+      }
+
+      final TextEditingValue completed = tester
+          .widget<TextField>(field)
+          .controller!
+          .value;
+      expect(completed.text, 'Hello World2');
+      expect(completed.selection, const TextSelection.collapsed(offset: 12));
+
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await tester.pump();
+      expect(submittedName, 'Hello World2');
+    });
+
+    testWidgets('A dialog title is Rename Program Variant', (
+      WidgetTester tester,
+    ) async {
+      await prepareRenameTarget(
+        tester,
+        'c01_p210_a_rename_red_title',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+
+      expect(find.text('Rename Program Variant'), findsOneWidget);
+      expect(find.text('Rename Variant'), findsNothing);
+    });
+
+    testWidgets('B appends at the end without replacing existing text', (
+      WidgetTester tester,
+    ) async {
+      final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+        tester,
+        'c01_p211_a_rename_red_append',
+        'a' * 39,
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      await tester.tap(field);
+      await tester.showKeyboard(field);
+      await moveCaretTo(tester, 39);
+      await typeWithKeyboard(tester, field, 'b', LogicalKeyboardKey.keyB);
+
+      final TextEditingValue edited = tester
+          .widget<TextField>(field)
+          .controller!
+          .value;
+      expect(edited.text, '${'a' * 39}b');
+      expect(edited.selection, const TextSelection.collapsed(offset: 40));
+
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await settleVariantCallback(tester);
+
+      expect(submittedName, '${'a' * 39}b');
+      expect(controller.selectedProject?.id, prepared.$3.id);
+    });
+
+    testWidgets('C retains one interior SPACE and saves it', (
+      WidgetTester tester,
+    ) async {
+      final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+        tester,
+        'c01_p212_a_rename_red_space',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      await tester.enterText(field, '');
+      await typeWithKeyboard(tester, field, 'New', LogicalKeyboardKey.keyN);
+      await typeWithKeyboard(tester, field, ' Word', LogicalKeyboardKey.space);
+
+      expect(tester.widget<TextField>(field).controller!.text, 'New Word');
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await settleVariantCallback(tester);
+
+      expect(submittedName, 'New Word');
+      expect(controller.selectedProject?.id, prepared.$3.id);
+    });
+
+    testWidgets('D underscore never produces an accepted rename', (
+      WidgetTester tester,
+    ) async {
+      await prepareRenameTarget(
+        tester,
+        'c01_p213_a_rename_red_underscore',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      await tester.enterText(field, '');
+      await typeWithKeyboard(
+        tester,
+        field,
+        'Bad_Name',
+        LogicalKeyboardKey.keyA,
+      );
+
+      final String edited = tester.widget<TextField>(field).controller!.text;
+      expect(edited, 'BadName');
+
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await settleVariantCallback(tester);
+      expect(submittedName, 'BadName');
+      expect(submittedName, isNot(contains('_')));
+    });
+
+    testWidgets('E editable description retains the 40-character limit', (
+      WidgetTester tester,
+    ) async {
+      await prepareRenameTarget(
+        tester,
+        'c01_p214_a_rename_red_limit',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+
+      await tester.enterText(field, 'a' * 40);
+      expect(tester.widget<TextField>(field).controller!.text, 'a' * 40);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB, character: 'b');
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller!.text, 'a' * 40);
+    });
+
+    testWidgets('E trailing SPACE stays visible and is trimmed on save', (
+      WidgetTester tester,
+    ) async {
+      final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+        tester,
+        'c01_p215_a_rename_red_trailing',
+        'Existing',
+      );
+      await pumpPage(tester);
+      await openVariantDialog(tester, rename: true);
+      final Finder field = variantNameField();
+      await tester.enterText(field, 'Updated Name ');
+
+      expect(tester.widget<TextField>(field).controller!.text, 'Updated Name ');
+      expect(find.text('A '), findsOneWidget);
+      String? submittedName;
+      controller.renameVariantHandler = (String name) async {
+        submittedName = name;
+      };
+      await tester.tap(find.text('Rename'));
+      await settleVariantCallback(tester);
+
+      expect(submittedName, 'Updated Name');
+      expect(controller.selectedProject?.id, prepared.$3.id);
+      expect(
+        controller.selectedProject?.directory.path,
+        prepared.$3.directory.path,
+      );
+    });
+  });
+
   testWidgets('RENAME-02..03 rename preserves prefix, identity, and source', (
     WidgetTester tester,
   ) async {
@@ -2183,10 +2483,10 @@ void main() {
       ..selectedProject = target;
     await pumpPage(tester);
     await openVariantDialog(tester, rename: true);
-    await tester.enterText(variantNameField(), 'New_Name');
+    await tester.enterText(variantNameField(), 'New Name');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    await tester.runAsync(() => controller.renameVariant('New_Name'));
+    await tester.runAsync(() => controller.renameVariant('New Name'));
     await tester.pumpAndSettle();
     final String renamedSource = await tester.runAsync(
       () => controller.selectedProject!.sourceFile.readAsString(),
@@ -2199,7 +2499,7 @@ void main() {
         controller.selectedProject?.directory.path,
         renamedSource,
       ),
-      ('E New_Name', id, directory, source),
+      ('E New Name', id, directory, source),
     );
   });
 

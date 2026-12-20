@@ -308,7 +308,10 @@ class ProjectStore {
     return ProjectSequenceStore(
       Directory(p.join(variantsDirectory.path, selected.originLessonId)),
       lessonId: selected.originLessonId,
-    ).nextPrefixForPreviewSync();
+    ).nextPrefixForPreview(
+      highestSurvivingSequence: () =>
+          _highestSurvivingSequence(selected.originLessonId),
+    );
   }
 
   Future<Project> cloneProject(
@@ -324,10 +327,9 @@ class ProjectStore {
       parent,
       lessonId: source.originLessonId,
     );
-    final String previewPrefix = sequenceStore.nextPrefixForPreviewSync();
     final String normalizedName = ProjectNameRules.validateDescriptiveName(
       requestedName,
-      prefixLength: previewPrefix.length,
+      prefixLength: 1,
     );
     await _ensureStoragePathLinkFree(parent);
     await parent.create(recursive: true);
@@ -347,6 +349,8 @@ class ProjectStore {
           );
           return '$prefix $description';
         },
+        highestSurvivingSequence: () =>
+            _highestSurvivingSequence(source.originLessonId),
         ensureNameAvailable: (_) async {
           source = await _findProject(selected);
         },
@@ -566,6 +570,7 @@ class ProjectStore {
     if (!await lessonDirectory.exists()) {
       return projects;
     }
+
     await for (final FileSystemEntity entity in lessonDirectory.list(
       followLinks: false,
     )) {
@@ -587,6 +592,21 @@ class ProjectStore {
       projects.add(project);
     }
     return projects;
+  }
+
+  Future<int> _highestSurvivingSequence(String lessonId) async {
+    final List<Project> projects = await _discoverVariantProjects(
+      variantsDirectory,
+      lessonId,
+    );
+    return projects.fold<int>(
+      0,
+      (int highest, Project project) =>
+          project.allocatedSequence == null ||
+              project.allocatedSequence! <= highest
+          ? highest
+          : project.allocatedSequence!,
+    );
   }
 
   Future<Project> _findProject(Project selected) async {
