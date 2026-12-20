@@ -251,7 +251,7 @@ void main() {
     await tester.tap(find.byTooltip('Clear variant name'));
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
-    expect(find.text('New Variant'), findsOneWidget);
+    expect(find.text('New Program Variant'), findsOneWidget);
     expect(controller.variantCreateCalls, 0);
   });
 
@@ -270,7 +270,7 @@ void main() {
     controller.availableProjects = <Project>[variant];
     controller.selectedProject = variant;
     await pumpPage(tester);
-    await tester.tap(find.byTooltip('Rename Variant'));
+    await tester.tap(find.byTooltip('Rename Program Variant'));
     await tester.pumpAndSettle();
     final Finder field = fieldByLabel('Descriptive name');
     expectSeparateRightClear(
@@ -278,7 +278,7 @@ void main() {
       field: field,
       tooltip: 'Clear variant name',
     );
-    expect(find.text('A_'), findsOneWidget);
+    expect(find.text('A '), findsOneWidget);
     await tester.tap(find.byTooltip('Clear variant name'));
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);

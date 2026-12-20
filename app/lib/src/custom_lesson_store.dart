@@ -263,7 +263,7 @@ class CustomLessonStore {
       lesson.directory,
       lessonId: lesson.id,
     );
-    ProjectNameRules.validateDescriptiveName(
+    final String normalizedName = ProjectNameRules.validateDescriptiveName(
       requestedName,
       prefixLength: sequenceStore.nextPrefixForPreviewSync().length,
     );
@@ -277,27 +277,16 @@ class CustomLessonStore {
             sequence,
           );
           final String description = ProjectNameRules.validateDescriptiveName(
-            requestedName,
+            normalizedName,
             prefixLength: prefix.length,
           );
-          return '${prefix}_$description';
+          return '$prefix $description';
         },
-        ensureNameAvailable: (String name) async {
+        ensureNameAvailable: (_) async {
           lesson = await _lessonForProject(selected);
           source = lesson.projects.singleWhere(
             (Project project) => project.id == selected.id,
           );
-          if (lesson.projects.any(
-            (Project project) => ProjectNameRules.equalsIgnoringAsciiCase(
-              project.isOriginal ? 'Original' : project.name,
-              name,
-            ),
-          )) {
-            throw PidException(
-              'A project named "$name" already exists in this lesson.',
-              'Choose a different project name.',
-            );
-          }
         },
         prepareProject:
             (
@@ -374,11 +363,11 @@ class CustomLessonStore {
     if (prefix == null) {
       name = _validateName(requestedName, 'project');
     } else {
-      final String description = ProjectNameRules.validateDescriptiveName(
+      final String description = ProjectNameRules.validateRenameDescription(
         requestedName,
         prefixLength: prefix.length,
       );
-      name = '${prefix}_$description';
+      name = '$prefix $description';
     }
     if (name == project.name) {
       return project;
@@ -496,14 +485,6 @@ class CustomLessonStore {
         );
       }
       projects.sort(_compareProjects);
-      final Set<String> projectNames = projects
-          .map(
-            (Project project) => ProjectNameRules.asciiCaseFold(project.name),
-          )
-          .toSet();
-      if (projectNames.length != projects.length) {
-        throw const FormatException('Duplicate custom project names.');
-      }
       return CustomLesson(
         id: id,
         name: name,
@@ -561,8 +542,10 @@ class CustomLessonStore {
         directory: directory,
         allocatedSequence: sequenceValue as int?,
       );
-      if (project.allocatedPrefix != null &&
-          !project.name.startsWith('${project.allocatedPrefix}_')) {
+      final String? allocatedPrefix = project.allocatedPrefix;
+      if (allocatedPrefix != null &&
+          !project.name.startsWith('$allocatedPrefix ') &&
+          !project.name.startsWith('${allocatedPrefix}_')) {
         throw const FormatException(
           'Allocated project sequence does not match its name.',
         );

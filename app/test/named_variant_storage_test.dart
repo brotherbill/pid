@@ -82,7 +82,7 @@ void main() {
         );
 
         expect(variant.id, 'stable-1');
-        expect(variant.name, 'A_Experiment');
+        expect(variant.name, 'A Experiment');
         expect(
           variant.directory.path,
           p.join(fixture.path, 'dev', '.pid-variants', lesson.id, 'stable-1'),
@@ -118,21 +118,44 @@ void main() {
 
       final Project second =
           await (store as dynamic).cloneProject(original, 'attempt') as Project;
-      expect(second.name, 'B_attempt');
+      expect(second.name, 'B attempt');
       expect(
         (await (store as dynamic).cloneProject(otherOriginal, 'attempt')).name,
-        'A_attempt',
+        'A attempt',
       );
     });
 
-    test('C2: displayed Original name is reserved within a lesson', () async {
+    test('C2: Original is allowed as a variant name within a lesson', () async {
       final Lesson lesson = await fixture.addLesson('c01_p001_a_first');
       final ProjectStore store = ProjectStore(fixture.path);
       final Project original = await store.ensureDefinitiveSandbox(lesson);
 
-      await expectLater(
-        store.createVariant(original, 'original'),
-        throwsA(isA<PidException>()),
+      final Project variant = await store.createVariant(original, 'Original');
+      final List<Project> discovered = await store.discoverProjects(lesson);
+
+      expect(variant.name, 'A Original');
+      expect(variant.isOriginal, isFalse);
+      final Project discoveredOriginal = discovered.singleWhere(
+        (Project project) => project.id == original.id,
+      );
+      expect(
+        (
+          discoveredOriginal.id,
+          discoveredOriginal.name,
+          discoveredOriginal.isOriginal,
+        ),
+        (original.id, original.name, true),
+      );
+      final Project discoveredVariant = discovered.singleWhere(
+        (Project project) => project.id == variant.id,
+      );
+      expect(
+        (
+          discoveredVariant.id,
+          discoveredVariant.name,
+          discoveredVariant.isOriginal,
+        ),
+        (variant.id, variant.name, false),
       );
     });
 
@@ -156,7 +179,7 @@ void main() {
         (await store.discoverProjects(lesson))
             .singleWhere((Project value) => value.id == variant.id)
             .name,
-        'A_After',
+        'A After',
       );
     });
 
@@ -315,8 +338,8 @@ void main() {
           other,
           'RENAMED',
         );
-        expect(renamed.name, 'A_Renamed');
-        expect(renamedOther.name, 'B_RENAMED');
+        expect(renamed.name, 'A Renamed');
+        expect(renamedOther.name, 'B RENAMED');
       },
     );
 
@@ -370,13 +393,26 @@ void main() {
     );
   });
 
-  test('J2: custom variant name Original is reserved', () async {
+  test('J2: custom variant name Original is allowed', () async {
     final CustomLessonStore store = CustomLessonStore(fixture.path);
     final CustomLesson lesson = await store.createLesson('Variants', 'Program');
 
-    await expectLater(
-      store.createVariant(lesson.projects.single, 'Original'),
-      throwsA(isA<PidException>()),
+    final Project original = lesson.projects.single;
+    final Project variant = await store.createVariant(original, 'Original');
+    final CustomLesson discovered = (await store.discoverLessons()).single;
+
+    expect(variant.name, 'A Original');
+    expect(variant.isOriginal, isFalse);
+    final Project discoveredOriginal = discovered.projects.singleWhere(
+      (Project project) => project.id == original.id,
+    );
+    expect(
+      (
+        discoveredOriginal.id,
+        discoveredOriginal.name,
+        discoveredOriginal.isOriginal,
+      ),
+      (original.id, original.name, true),
     );
   });
 }

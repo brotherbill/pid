@@ -160,7 +160,7 @@ void main() {
 
       await controller.createVariant('Experiment');
       final Project experiment = controller.selectedCustomProject!;
-      expect(experiment.name, 'A_Experiment');
+      expect(experiment.name, 'A Experiment');
       expect(experiment.isOriginal, isFalse);
       expect(original.isOriginal, isTrue);
 
@@ -183,7 +183,7 @@ void main() {
     await controller.createVariant('Experiment');
     final Project variant = controller.selectedProject!;
 
-    expect(variant.name, 'A_Experiment');
+    expect(variant.name, 'A Experiment');
     expect(variant.isOriginal, isFalse);
     expect(original.isOriginal, isTrue);
 
@@ -201,7 +201,7 @@ void main() {
 
     await controller.renameVariant('Renamed');
     expect(controller.selectedCustomProject?.id, one.id);
-    expect(controller.selectedCustomProject?.name, 'A_Renamed');
+    expect(controller.selectedCustomProject?.name, 'A Renamed');
 
     await controller.deleteVariant();
     expect(controller.availableCustomProjects, hasLength(1));
@@ -244,13 +244,13 @@ void main() {
 
     expect(
       restarted.availableCustomProjects.map((Project project) => project.name),
-      contains('A_Persistent'),
+      contains('A Persistent'),
     );
     expect(
       restarted.availableCustomProjects
           .singleWhere((Project project) => project.id == persisted.id)
           .name,
-      'A_Persistent',
+      'A Persistent',
     );
   });
 

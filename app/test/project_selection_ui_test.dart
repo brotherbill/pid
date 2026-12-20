@@ -364,7 +364,7 @@ void main() {
     bool rename = false,
   }) async {
     if (rename) {
-      await tester.tap(find.byTooltip('Rename Variant'));
+      await tester.tap(find.byTooltip('Rename Program Variant'));
     } else {
       final Project? source = controller.activeSelectedProject;
       final String name = source == null
@@ -845,15 +845,15 @@ void main() {
       'c01_p090_a_guided_names',
     );
     final Project named = (await tester.runAsync(
-      () => controller.projects.createVariant(prepared.$2, 'My_new_project'),
+      () => controller.projects.createVariant(prepared.$2, 'My new project'),
     ))!;
     controller
       ..availableProjects = <Project>[prepared.$2, named]
       ..selectedProject = named;
     await pumpPage(tester);
 
-    expect(named.name, 'A_My_new_project');
-    expect(find.text('A My_new_project'), findsOneWidget);
+    expect(named.name, 'A My new project');
+    expect(find.text('A My new project'), findsOneWidget);
     expect(find.text('A_My_new_project'), findsNothing);
   });
 
@@ -1177,7 +1177,7 @@ void main() {
       find.byTooltip('New Program Variant\nbased on Original'),
       findsOneWidget,
     );
-    expect(find.byTooltip('Rename Variant'), findsNothing);
+    expect(find.byTooltip('Rename Program Variant'), findsNothing);
     expect(
       find.byTooltip('Delete Program Variant\nDelete Original'),
       findsOneWidget,
@@ -1194,7 +1194,7 @@ void main() {
     await pumpPage(tester);
 
     final Map<String, bool> actionsOnOriginal = <String, bool>{
-      'edit': find.byTooltip('Rename Variant').evaluate().isNotEmpty,
+      'edit': find.byTooltip('Rename Program Variant').evaluate().isNotEmpty,
       'delete': find
           .byTooltip('Delete Program Variant\nDelete Original')
           .evaluate()
@@ -1203,7 +1203,7 @@ void main() {
     await tester.tap(tile(prepared.$3.displayName));
     await tester.pumpAndSettle();
     final Map<String, bool> actionsOnVariant = <String, bool>{
-      'edit': find.byTooltip('Rename Variant').evaluate().isNotEmpty,
+      'edit': find.byTooltip('Rename Program Variant').evaluate().isNotEmpty,
       'delete': find
           .byTooltip(
             'Delete Program Variant\nDelete ${prepared.$3.displayName}',
@@ -1226,7 +1226,7 @@ void main() {
     await pumpPage(tester);
 
     final bool originalHasEdit = find
-        .byTooltip('Rename Variant')
+        .byTooltip('Rename Program Variant')
         .evaluate()
         .isNotEmpty;
     final bool originalHasDelete = find
@@ -1236,7 +1236,7 @@ void main() {
     await tester.tap(tile(prepared.$3.displayName));
     await tester.pumpAndSettle();
     final bool variantHasEdit = find
-        .byTooltip('Rename Variant')
+        .byTooltip('Rename Program Variant')
         .evaluate()
         .isNotEmpty;
     final bool variantHasDelete = find
@@ -1246,7 +1246,7 @@ void main() {
     await tester.tap(tile('Original'));
     await tester.pumpAndSettle();
     final bool returnedOriginalHasEdit = find
-        .byTooltip('Rename Variant')
+        .byTooltip('Rename Program Variant')
         .evaluate()
         .isNotEmpty;
     final bool returnedOriginalHasDelete = find
@@ -1281,7 +1281,7 @@ void main() {
       ..selectedCustomProject = lesson.projects.single;
     await pumpPage(tester);
 
-    expect(find.byTooltip('Rename Variant'), findsNothing);
+    expect(find.byTooltip('Rename Program Variant'), findsNothing);
     final Finder delete = find.byTooltip(
       'Delete Program Variant\nDelete Original',
     );
@@ -1324,11 +1324,11 @@ void main() {
     };
 
     expect(observed, <String, String>{
-      'MiXeD_Name09': 'MiXeD_Name09',
+      'MiXeD_Name09': 'MiXeDName09',
       '1First': 'First',
       '_First': 'First',
-      'A b-Cé': 'AbC',
-      'Name_': 'Name_',
+      'A b-Cé': 'A bC',
+      'Name_': 'Name',
     });
   });
 
@@ -1405,13 +1405,13 @@ void main() {
     },
   );
 
-  testWidgets('NAME-34..35 accepts 38 characters under a one-letter prefix', (
+  testWidgets('NAME-34..35 accepts 40 characters under a one-letter prefix', (
     WidgetTester tester,
   ) async {
     await prepareRealLesson(tester, 'c01_p008_a_name_one_letter_limit');
     await pumpPage(tester);
     await openVariantDialog(tester);
-    final String description = 'A' * 38;
+    final String description = 'A' * 40;
     await tester.enterText(variantNameField(), description);
     final String entered = tester
         .widget<TextField>(variantNameField())
@@ -1420,47 +1420,46 @@ void main() {
     await tester.runAsync(() => controller.createVariant(entered));
     await tester.pumpAndSettle();
 
-    expect(controller.selectedProject?.name, 'A_$description');
-    expect(controller.selectedProject?.name.length, 40);
+    expect(controller.selectedProject?.name, 'A $description');
+    expect(controller.selectedProject?.name.length, 42);
   });
 
-  testWidgets(
-    'NAME-39..41 enforces the two-letter prefix limit in the dialog',
-    (WidgetTester tester) async {
-      final (Lesson, Project) prepared = await prepareRealLesson(
-        tester,
-        'c01_p009_a_name_two_letter_limit',
-      );
-      await seedProjectSequence(tester, prepared.$1, 26);
-      await pumpPage(tester);
-      await openVariantDialog(tester);
-      final String description = 'B' * 37;
-      await tester.enterText(variantNameField(), description);
-      final String entered = tester
-          .widget<TextField>(variantNameField())
-          .controller!
-          .text;
-      await tester.runAsync(() => controller.createVariant(entered));
-      await tester.pumpAndSettle();
+  testWidgets('NAME-39..41 accepts 40 characters under a two-letter prefix', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project) prepared = await prepareRealLesson(
+      tester,
+      'c01_p009_a_name_two_letter_limit',
+    );
+    await seedProjectSequence(tester, prepared.$1, 26);
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final String description = 'B' * 40;
+    await tester.enterText(variantNameField(), description);
+    final String entered = tester
+        .widget<TextField>(variantNameField())
+        .controller!
+        .text;
+    await tester.runAsync(() => controller.createVariant(entered));
+    await tester.pumpAndSettle();
 
-      expect(controller.selectedProject?.name, 'AA_$description');
-      expect(controller.selectedProject?.name.length, 40);
-    },
-  );
+    expect(controller.selectedProject?.name, 'AA $description');
+    expect(controller.selectedProject?.name.length, 43);
+  });
 
   final List<(String, String, String, bool)> diagnosticCases =
       <(String, String, String, bool)>[
         ('NAME-42', '', 'empty', false),
         ('NAME-43', '_Name', 'letter', false),
         ('NAME-44', '1Name', 'letter', false),
-        ('NAME-45', 'Name With Spaces', 'space', false),
+        ('NAME-45', 'Name  With Spaces', 'space', false),
         ('NAME-46', 'Name-With-Hyphen', 'hyphen', false),
-        ('NAME-47', 'Name_', 'end', false),
+        ('NAME-47', 'Name_', 'underscore', false),
         ('NAME-48', 'Nämé', 'ASCII', false),
-        ('NAME-49', 'A' * 39, '40', false),
-        ('NAME-50', 'Original', 'reserved', false),
-        ('NAME-51', 'oRiGiNaL', 'reserved', false),
-        ('NAME-52', 'A' * 38, '40', true),
+        ('NAME-49', 'A' * 41, '40', false),
+        ('NAME-50', 'Hello!', 'ASCII', false),
+        ('NAME-51', 'A_B', 'underscore', false),
+        ('NAME-52', 'A' * 41, '40', true),
       ];
   for (final (String, String, String, bool) entry in diagnosticCases) {
     testWidgets('${entry.$1} reports the attempted name and failure reason', (
@@ -1508,7 +1507,7 @@ void main() {
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
-    final String attempted = 'Q' * 39;
+    final String attempted = 'Q' * 41;
     await typeWithKeyboard(tester, field, attempted, LogicalKeyboardKey.keyQ);
     final String visibleValue = tester
         .widget<TextField>(field)
@@ -1518,7 +1517,7 @@ void main() {
     await tester.runAsync(() => controller.createVariant(attempted));
     await tester.pumpAndSettle();
 
-    expect(visibleValue, attempted);
+    expect(visibleValue, 'Q' * 40);
     expect(controller.availableProjects, hasLength(1));
     expect(controller.error, isNotNull);
   });
@@ -1535,7 +1534,7 @@ void main() {
     await openVariantDialog(tester);
     final Finder field = variantNameField();
 
-    await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+    await typeWithKeyboard(tester, field, 'a' * 40, LogicalKeyboardKey.keyA);
     final TextEditingValue atBoundary = tester
         .widget<TextField>(field)
         .controller!
@@ -1546,10 +1545,10 @@ void main() {
         .controller!
         .value;
 
-    expect(atBoundary.text, 'a' * 38);
-    expect(atBoundary.selection, const TextSelection.collapsed(offset: 38));
-    expect(beyondBoundary.text, 'a' * 38 + 'b');
-    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 39));
+    expect(atBoundary.text, 'a' * 40);
+    expect(atBoundary.selection, const TextSelection.collapsed(offset: 40));
+    expect(beyondBoundary.text, 'a' * 40);
+    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 40));
   });
 
   testWidgets('NAME-61B keyboard typing preserves the two-letter boundary', (
@@ -1564,7 +1563,7 @@ void main() {
     await openVariantDialog(tester);
     final Finder field = variantNameField();
 
-    await typeWithKeyboard(tester, field, 'a' * 37, LogicalKeyboardKey.keyA);
+    await typeWithKeyboard(tester, field, 'a' * 40, LogicalKeyboardKey.keyA);
     final TextEditingValue atBoundary = tester
         .widget<TextField>(field)
         .controller!
@@ -1575,10 +1574,10 @@ void main() {
         .controller!
         .value;
 
-    expect(atBoundary.text, 'a' * 37);
-    expect(atBoundary.selection, const TextSelection.collapsed(offset: 37));
-    expect(beyondBoundary.text, 'a' * 37 + 'b');
-    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 38));
+    expect(atBoundary.text, 'a' * 40);
+    expect(atBoundary.selection, const TextSelection.collapsed(offset: 40));
+    expect(beyondBoundary.text, 'a' * 40);
+    expect(beyondBoundary.selection, const TextSelection.collapsed(offset: 40));
   });
 
   testWidgets('NAME-61C oversized clipboard paste is rejected atomically', (
@@ -1592,7 +1591,7 @@ void main() {
     await tester.tap(field);
     await tester.showKeyboard(field);
 
-    await pasteIntoField(tester, field, 'a' * 39);
+    await pasteIntoField(tester, field, 'a' * 41);
 
     final TextEditingValue value = tester
         .widget<TextField>(field)
@@ -1610,7 +1609,7 @@ void main() {
       await pumpPage(tester);
       await openVariantDialog(tester);
       final Finder field = variantNameField();
-      await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+      await typeWithKeyboard(tester, field, 'a' * 40, LogicalKeyboardKey.keyA);
       await moveCaretTo(tester, 10);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       for (int index = 0; index < 10; index++) {
@@ -1637,7 +1636,7 @@ void main() {
     await pumpPage(tester);
     await openVariantDialog(tester);
     final Finder field = variantNameField();
-    await typeWithKeyboard(tester, field, 'a' * 38, LogicalKeyboardKey.keyA);
+    await typeWithKeyboard(tester, field, 'a' * 39, LogicalKeyboardKey.keyA);
     await moveCaretTo(tester, 19);
 
     await typeWithKeyboard(tester, field, 'b', LogicalKeyboardKey.keyB);
@@ -1646,12 +1645,12 @@ void main() {
         .widget<TextField>(field)
         .controller!
         .value;
-    expect(value.text, '${'a' * 19}b${'a' * 19}');
+    expect(value.text, '${'a' * 19}b${'a' * 20}');
     expect(value.selection, const TextSelection.collapsed(offset: 20));
   });
 
   testWidgets(
-    'NAME-61F controller rejects 39 characters without consuming prefix D',
+    'NAME-61F controller rejects 41 characters without consuming prefix D',
     (WidgetTester tester) async {
       final (Lesson, Project) prepared = await prepareRealLesson(
         tester,
@@ -1666,7 +1665,7 @@ void main() {
         fixture.root,
       );
 
-      await tester.runAsync(() => controller.createVariant('a' * 39));
+      await tester.runAsync(() => controller.createVariant('a' * 41));
 
       final List<Project> projectsAfter = (await tester.runAsync(
         () => controller.projects.discoverProjects(prepared.$1),
@@ -1683,7 +1682,7 @@ void main() {
     },
   );
 
-  testWidgets('NAME-61G ordinary and custom stores reject 39 characters', (
+  testWidgets('NAME-61G ordinary and custom stores reject 41 characters', (
     WidgetTester tester,
   ) async {
     final (Lesson, Project) ordinary = await prepareRealLesson(
@@ -1707,14 +1706,14 @@ void main() {
     Object? customError;
     await tester.runAsync(() async {
       try {
-        await controller.projects.createVariant(ordinary.$2, 'a' * 39);
+        await controller.projects.createVariant(ordinary.$2, 'a' * 41);
       } catch (error) {
         ordinaryError = error;
       }
       try {
         await controller.customLessons.createVariant(
           custom.projects.single,
-          'a' * 39,
+          'a' * 41,
         );
       } catch (error) {
         customError = error;
@@ -1746,7 +1745,7 @@ void main() {
   });
 
   testWidgets(
-    'NAME-61H successful 38-character boundary retains all source characters',
+    'NAME-61H successful 40-character boundary retains all source characters',
     (WidgetTester tester) async {
       final (Lesson, Project) prepared = await prepareRealLesson(
         tester,
@@ -1756,7 +1755,7 @@ void main() {
       await pumpPage(tester);
       await openVariantDialog(tester);
       final Finder field = variantNameField();
-      final String description = 'a' * 38;
+      final String description = 'a' * 40;
       await typeWithKeyboard(
         tester,
         field,
@@ -1768,7 +1767,7 @@ void main() {
           .controller!
           .value;
       expect(beforeCreate.text, description);
-      expect(beforeCreate.selection, const TextSelection.collapsed(offset: 38));
+      expect(beforeCreate.selection, const TextSelection.collapsed(offset: 40));
 
       String? submittedName;
       controller.createVariantHandler = (String name) async {
@@ -1781,8 +1780,8 @@ void main() {
         () => controller.projects.createVariant(prepared.$2, submittedName!),
       ))!;
 
-      expect(created.name, 'D_$description');
-      expect(created.name.length, 40);
+      expect(created.name, 'D $description');
+      expect(created.name.length, 42);
       expect(created.name.substring(2), description);
     },
   );
@@ -1923,7 +1922,7 @@ void main() {
         'Second',
         'Third',
         'Fourth',
-        'Mixed_Case_Test',
+        'MixedCaseTest',
       ]) {
         target = await controller.projects.createVariant(target, name);
       }
@@ -1941,9 +1940,9 @@ void main() {
         .widget<TextField>(variantNameField())
         .controller!
         .text;
-    final bool prefixVisible = find.text('E_').evaluate().isNotEmpty;
+    final bool prefixVisible = find.text('E ').evaluate().isNotEmpty;
 
-    expect((text, prefixVisible), ('Mixed_Case_Test', true));
+    expect((text, prefixVisible), ('MixedCaseTest', true));
   });
 
   testWidgets('RENAME-02..03 rename preserves prefix, identity, and source', (
@@ -1960,7 +1959,7 @@ void main() {
         'Second',
         'Third',
         'Fourth',
-        'Mixed_Case_Test',
+        'MixedCaseTest',
       ]) {
         target = await controller.projects.createVariant(target, name);
       }
@@ -1994,7 +1993,7 @@ void main() {
         controller.selectedProject?.directory.path,
         renamedSource,
       ),
-      ('E_New_Name', id, directory, source),
+      ('E New_Name', id, directory, source),
     );
   });
 
@@ -2811,5 +2810,86 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  });
+
+  group('NEW-PROGRAM-VARIANT-RED dialog contract', () {
+    testWidgets(
+      'shows the exact title and a structural prefix separate from the name',
+      (WidgetTester tester) async {
+        await prepareRealLesson(tester, 'c01_p036_a_variant_dialog_contract');
+        await pumpPage(tester);
+        await openVariantDialog(tester);
+
+        final Finder field = variantNameField();
+        await tester.enterText(field, 'Hello');
+        await tester.pump();
+        final TextEditingController input = tester
+            .widget<TextField>(field)
+            .controller!;
+        final Finder prefix = find.byWidgetPredicate(
+          (Widget widget) => widget is Text && widget.data == 'A ',
+        );
+        final Map<String, Object> observed = <String, Object>{
+          'title': find.text('New Program Variant').evaluate().length,
+          'prefix': prefix.evaluate().length,
+          'prefix outside editable field': find
+              .descendant(of: field, matching: prefix)
+              .evaluate()
+              .isNotEmpty,
+          'editable field count': field.evaluate().length,
+          'editable value': input.text,
+        };
+
+        expect(observed, <String, Object>{
+          'title': 1,
+          'prefix': 1,
+          'prefix outside editable field': false,
+          'editable field count': 1,
+          'editable value': 'Hello',
+        });
+      },
+    );
+
+    testWidgets('keeps typed trailing spaces visible in the editor', (
+      WidgetTester tester,
+    ) async {
+      await prepareRealLesson(tester, 'c01_p037_a_variant_trailing_edit');
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+
+      await tester.enterText(field, 'A1 B2  ');
+
+      expect(tester.widget<TextField>(field).controller!.text, 'A1 B2  ');
+    });
+
+    testWidgets('trims trailing U+0020 spaces when submitting the name', (
+      WidgetTester tester,
+    ) async {
+      await prepareRealLesson(tester, 'c01_p038_a_variant_trailing_save');
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      input.text = 'A1 B2  ';
+      await tester.pump();
+      final List<String> submittedNames = <String>[];
+      controller.createVariantHandler = (String name) async {
+        submittedNames.add(name);
+      };
+
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      await openVariantDialog(tester);
+      final Finder emptyAfterTrimField = variantNameField();
+      tester.widget<TextField>(emptyAfterTrimField).controller!.text = '   ';
+      await tester.pump();
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+
+      expect(submittedNames, <String>['A1 B2', '']);
+    });
   });
 }

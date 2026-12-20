@@ -325,7 +325,7 @@ class ProjectStore {
       lessonId: source.originLessonId,
     );
     final String previewPrefix = sequenceStore.nextPrefixForPreviewSync();
-    ProjectNameRules.validateDescriptiveName(
+    final String normalizedName = ProjectNameRules.validateDescriptiveName(
       requestedName,
       prefixLength: previewPrefix.length,
     );
@@ -342,14 +342,13 @@ class ProjectStore {
             sequence,
           );
           final String description = ProjectNameRules.validateDescriptiveName(
-            requestedName,
+            normalizedName,
             prefixLength: prefix.length,
           );
-          return '${prefix}_$description';
+          return '$prefix $description';
         },
-        ensureNameAvailable: (String name) async {
+        ensureNameAvailable: (_) async {
           source = await _findProject(selected);
-          await _ensureProjectNameAvailable(source.originLessonId, name);
         },
         prepareProject:
             (
@@ -419,11 +418,11 @@ class ProjectStore {
     if (prefix == null) {
       name = _validateProjectName(requestedName);
     } else {
-      final String description = ProjectNameRules.validateDescriptiveName(
+      final String description = ProjectNameRules.validateRenameDescription(
         requestedName,
         prefixLength: prefix.length,
       );
-      name = '${prefix}_$description';
+      name = '$prefix $description';
     }
     if (name == project.name) {
       return project;
@@ -523,8 +522,10 @@ class ProjectStore {
         isOriginal: kind == ProjectKind.definitive,
         allocatedSequence: sequenceValue as int?,
       );
-      if (project.allocatedPrefix != null &&
-          !project.name.startsWith('${project.allocatedPrefix}_')) {
+      final String? allocatedPrefix = project.allocatedPrefix;
+      if (allocatedPrefix != null &&
+          !project.name.startsWith('$allocatedPrefix ') &&
+          !project.name.startsWith('${allocatedPrefix}_')) {
         throw const FormatException(
           'Allocated project sequence does not match its name.',
         );

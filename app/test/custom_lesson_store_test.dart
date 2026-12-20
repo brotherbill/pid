@@ -403,7 +403,7 @@ void main() {
         one.projects.single,
         'SHARED',
       );
-      expect(repeated.name, 'B_SHARED');
+      expect(repeated.name, 'B SHARED');
     },
   );
 
@@ -425,7 +425,7 @@ void main() {
         rediscovered.projects
             .singleWhere((Project project) => project.id == variant.id)
             .name,
-        'A_After',
+        'A After',
       );
       await expectLater(
         store.renameProject(original, 'Changed'),

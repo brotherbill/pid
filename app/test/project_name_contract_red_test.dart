@@ -381,7 +381,7 @@ void main() {
         'accepts ASCII descriptions up to $maximumLength characters for a $prefixLength-letter prefix',
         () {
           final String maximumName = 'A${'x' * (maximumLength - 2)}9';
-          expect(maximumLength, prefixLength == 1 ? 38 : 37);
+          expect(maximumLength, 40);
           expect(
             ProjectNameRules.validateDescriptiveName(
               maximumName,
@@ -390,15 +390,15 @@ void main() {
             maximumName,
           );
           expect(
-            '${prefixValue}_$maximumName'.length,
-            ProjectNameRules.maximumFullNameLength,
+            '$prefixValue $maximumName'.length,
+            prefixLength == 1 ? 42 : 43,
           );
           expect(
             ProjectNameRules.validateDescriptiveName(
-              'A__B',
+              'A B',
               prefixLength: prefixLength,
             ),
-            'A__B',
+            'A B',
           );
           expect(
             ProjectNameRules.validateDescriptiveName(
@@ -426,7 +426,7 @@ void main() {
             '_Name',
             '1Name',
             'Name_',
-            'Two Words',
+            'Two  Words',
             'Two-Words',
             'Nämé',
           ]) {
@@ -443,20 +443,20 @@ void main() {
       );
 
       test(
-        'NAME-53..56 reserves Original regardless of ASCII capitalization for $prefixValue',
+        'NAME-53..56 permits Original regardless of ASCII capitalization for $prefixValue',
         () {
-          for (final String reserved in <String>[
+          for (final String name in <String>[
             'Original',
             'original',
             'ORIGINAL',
             'oRiGiNaL',
           ]) {
             expect(
-              () => ProjectNameRules.validateDescriptiveName(
-                reserved,
+              ProjectNameRules.validateDescriptiveName(
+                name,
                 prefixLength: prefixLength,
               ),
-              throwsA(isA<PidException>()),
+              name,
             );
           }
         },
@@ -478,18 +478,140 @@ void main() {
       () {
         expect(
           ProjectNameRules.equalsIgnoringAsciiCase(
-            'A_Mixed_Name',
-            'a_mIXED_nAME',
+            'A Mixed Name',
+            'a mIXED nAME',
           ),
           isTrue,
         );
         expect(
-          ProjectNameRules.equalsIgnoringAsciiCase('A_ÄName', 'a_äname'),
+          ProjectNameRules.equalsIgnoringAsciiCase('A ÄName', 'a äname'),
           isFalse,
         );
       },
     );
   });
+
+  group('NEW-PROGRAM-VARIANT-RED domain contract', () {
+    bool accepts(String name, {int prefixLength = 1}) {
+      try {
+        ProjectNameRules.validateDescriptiveName(
+          name,
+          prefixLength: prefixLength,
+        );
+        return true;
+      } on PidException {
+        return false;
+      }
+    }
+
+    test('accepts and rejects the approved ASCII character shapes', () {
+      const List<String> validNames = <String>['Hello', 'abc123', 'A1 B2', 'Z'];
+      const List<String> invalidNames = <String>[
+        '',
+        ' Name',
+        '1Name',
+        'A_B',
+        'A-B',
+        'Hello!',
+        'Nämé',
+        'A  B',
+      ];
+
+      expect(
+        <String, bool>{
+          for (final String name in validNames) name: accepts(name),
+        },
+        <String, bool>{for (final String name in validNames) name: true},
+      );
+      expect(
+        <String, bool>{
+          for (final String name in invalidNames) name: accepts(name),
+        },
+        <String, bool>{for (final String name in invalidNames) name: false},
+      );
+    });
+
+    test(
+      'allows 40 user characters independently of a one- or two-letter prefix',
+      () {
+        final String fortyCharacters = 'a' * 40;
+        final List<(int, int, bool, bool, int)> observed =
+            <(int, int, bool, bool, int)>[];
+
+        for (final int prefixLength in <int>[1, 2]) {
+          final String prefix = 'A' * prefixLength;
+          observed.add((
+            prefixLength,
+            ProjectNameRules.maximumDescriptionLength(prefixLength),
+            accepts(fortyCharacters, prefixLength: prefixLength),
+            !accepts('${fortyCharacters}a', prefixLength: prefixLength),
+            '$prefix $fortyCharacters'.length,
+          ));
+        }
+
+        expect(observed, <(int, int, bool, bool, int)>[
+          (1, 40, true, true, 42),
+          (2, 40, true, true, 43),
+        ]);
+      },
+    );
+  });
+
+  test(
+    'NEW-PROGRAM-VARIANT-RED allows Original as a user-provided name',
+    () async {
+      final String structuralOriginalName = bookOriginal.name;
+      String? validatedName;
+      try {
+        validatedName = ProjectNameRules.validateDescriptiveName(
+          'Original',
+          prefixLength: 1,
+        );
+      } on PidException {
+        // Capture the current reserved-name rejection as a RED observation.
+      }
+
+      Project? createdVariant;
+      var creationRejected = false;
+      try {
+        createdVariant = await bookStore.createVariant(
+          bookOriginal,
+          'Original',
+        );
+      } on PidException {
+        creationRejected = true;
+      }
+
+      final List<Project> discovered = await bookStore.discoverProjects(
+        bookLesson,
+      );
+      final List<Project> structuralOriginals = discovered
+          .where((Project project) => project.id == bookOriginal.id)
+          .toList();
+
+      expect(
+        <String, Object?>{
+          'validatedName': validatedName,
+          'creationRejected': creationRejected,
+          'createdName': createdVariant?.name,
+          'createdSequence': createdVariant?.allocatedSequence,
+          'structuralOriginalIntact':
+              bookOriginal.name == structuralOriginalName &&
+              bookOriginal.isOriginal &&
+              structuralOriginals.length == 1 &&
+              structuralOriginals.single.name == structuralOriginalName &&
+              structuralOriginals.single.isOriginal,
+        },
+        <String, Object?>{
+          'validatedName': 'Original',
+          'creationRejected': false,
+          'createdName': 'A Original',
+          'createdSequence': 1,
+          'structuralOriginalIntact': true,
+        },
+      );
+    },
+  );
 
   for (final String collectionName in <String>['ordinary', 'custom']) {
     group('UOW 2 $collectionName prefix project-name contract', () {
@@ -500,27 +622,129 @@ void main() {
           (_ProjectCollection value) => value.name == collectionName,
         );
       });
+
       test(
-        'NAME-60 rejects ASCII-case full-name collisions without skipping',
+        'NEW-PROGRAM-VARIANT-RED permits repeated and case-different names',
+        () async {
+          final Project first = await collection.create(
+            collection.original,
+            'Shared',
+          );
+          final Project second = await collection.create(
+            collection.original,
+            'Shared',
+          );
+          final Project third = await collection.create(
+            collection.original,
+            'sHaReD',
+          );
+
+          expect(
+            <String>[first.name, second.name, third.name],
+            <String>['A Shared', 'B Shared', 'C sHaReD'],
+          );
+          expect(
+            <int?>[
+              first.allocatedSequence,
+              second.allocatedSequence,
+              third.allocatedSequence,
+            ],
+            <int?>[1, 2, 3],
+          );
+        },
+      );
+
+      test(
+        'NEW-PROGRAM-VARIANT-RED excludes generated prefixes from the limit',
+        () async {
+          final String fortyCharacters = 'a' * 40;
+          final Project oneLetter = await collection.create(
+            collection.original,
+            fortyCharacters,
+          );
+          await seedSequence(collection, 26);
+          final Project twoLetters = await collection.create(
+            oneLetter,
+            fortyCharacters,
+          );
+
+          expect(
+            <(String, int)>[
+              (oneLetter.name, oneLetter.name.length),
+              (twoLetters.name, twoLetters.name.length),
+            ],
+            <(String, int)>[
+              ('A $fortyCharacters', 42),
+              ('AA $fortyCharacters', 43),
+            ],
+          );
+        },
+      );
+
+      test(
+        'NEW-PROGRAM-VARIANT-RED retains A-to-ZZ allocation and capacity',
+        () async {
+          final Project first = await collection.create(
+            collection.original,
+            'First',
+          );
+          final Project second = await collection.create(first, 'Second');
+          await seedSequence(collection, 25);
+          final Project z = await collection.create(second, 'Zed');
+          final Project aa = await collection.create(z, 'AfterZ');
+          await seedSequence(collection, 701);
+          final Project zz = await collection.create(aa, 'Last');
+
+          var overflowRejected = false;
+          try {
+            await collection.create(zz, 'Overflow');
+          } on PidException {
+            overflowRejected = true;
+          }
+
+          expect(
+            <(String, int?)>[
+              (first.name, first.allocatedSequence),
+              (second.name, second.allocatedSequence),
+              (z.name, z.allocatedSequence),
+              (aa.name, aa.allocatedSequence),
+              (zz.name, zz.allocatedSequence),
+            ],
+            <(String, int?)>[
+              ('A First', 1),
+              ('B Second', 2),
+              ('Z Zed', 26),
+              ('AA AfterZ', 27),
+              ('ZZ Last', 702),
+            ],
+          );
+          expect(overflowRejected, isTrue);
+        },
+      );
+
+      test(
+        'NAME-60 permits ASCII-case full-name collisions without skipping',
         () async {
           final Project legacy = await collection.seed(
             collection.original,
             'legacy-first-prefix',
-            'a_cASENAME',
+            'a CaseName',
             1,
           );
 
-          await expectLater(
-            collection.create(collection.original, 'CaseName'),
-            throwsA(isA<PidException>()),
+          final Project sameName = await collection.create(
+            collection.original,
+            'CaseName',
           );
           final Project otherLesson = await collection.create(
             collection.otherOriginal,
             'casename',
           );
 
-          expect(legacy.name, 'a_cASENAME');
-          expect(otherLesson.name, 'A_casename');
+          expect(legacy.name, 'a CaseName');
+          expect(sameName.name, 'A CaseName');
+          expect(sameName.allocatedSequence, 1);
+          expect(otherLesson.name, 'A casename');
           expect(otherLesson.originLessonId, isNot(legacy.originLessonId));
         },
       );
@@ -534,7 +758,7 @@ void main() {
             'Z',
             'Name',
             'name2',
-            'A__B',
+            'A B',
             'A1B9',
           ]) {
             created.add(
@@ -543,18 +767,18 @@ void main() {
           }
 
           expect(created.map((Project project) => project.name), <String>[
-            'A_a',
-            'B_Z',
-            'C_Name',
-            'D_name2',
-            'E_A__B',
-            'F_A1B9',
+            'A a',
+            'B Z',
+            'C Name',
+            'D name2',
+            'E A B',
+            'F A1B9',
           ]);
         },
       );
 
-      test('the complete generated name is limited to 40 characters', () async {
-        final String maximumDescription = 'x' * 38;
+      test('the user-provided name is limited to 40 characters', () async {
+        final String maximumDescription = 'x' * 40;
         final Project maximum = await collection.create(
           collection.original,
           maximumDescription,
@@ -562,7 +786,7 @@ void main() {
         final Map<String, String> before = await snapshot(fixture.root);
         var overBoundaryRejected = false;
         try {
-          await collection.create(collection.original, 'x' * 39);
+          await collection.create(collection.original, 'x' * 41);
         } on PidException {
           overBoundaryRejected = true;
         }
@@ -579,52 +803,48 @@ void main() {
             'overBoundaryWasAtomic': overBoundaryWasAtomic,
           },
           <String, Object>{
-            'name': 'A_$maximumDescription',
-            'length': 40,
+            'name': 'A $maximumDescription',
+            'length': 42,
             'overBoundaryRejected': true,
             'overBoundaryWasAtomic': true,
           },
         );
       });
 
-      test(
-        'uses the two-letter prefix length for the 40-character boundary',
-        () async {
-          await seedSequence(collection, 26);
-          await expectLater(
-            collection.create(collection.original, 'x' * 38),
-            throwsA(isA<PidException>()),
-          );
-          final Map<String, Object?> state = jsonDecode(
-            await File(
-              p.join(
-                collection.sequenceDirectory.path,
-                ProjectSequenceStore.stateFileName,
-              ),
-            ).readAsString(),
-          ) as Map<String, Object?>;
-          expect(state['lastSequence'], 26);
-          expect(state['pending'], isNull);
+      test('allows 40 user characters with a two-letter prefix', () async {
+        await seedSequence(collection, 26);
+        await expectLater(
+          collection.create(collection.original, 'x' * 41),
+          throwsA(isA<PidException>()),
+        );
+        final Map<String, Object?> state = jsonDecode(
+          await File(
+            p.join(
+              collection.sequenceDirectory.path,
+              ProjectSequenceStore.stateFileName,
+            ),
+          ).readAsString(),
+        ) as Map<String, Object?>;
+        expect(state['lastSequence'], 26);
+        expect(state['pending'], isNull);
 
-          final Project maximum = await collection.create(
-            collection.original,
-            'x' * 37,
-          );
-          expect(maximum.name, 'AA_${'x' * 37}');
-          expect(maximum.name.length, 40);
-        },
-      );
+        final Project maximum = await collection.create(
+          collection.original,
+          'x' * 40,
+        );
+        expect(maximum.name, 'AA ${'x' * 40}');
+        expect(maximum.name.length, 43);
+      });
 
       for (final String invalid in <String>[
         '',
         'a' * 41,
         '_Name',
         '1Name',
-        'Two Words',
+        'Two  Words',
         'Two-Words',
         'Name_',
         ' Name',
-        'Name ',
         'Nämé',
       ]) {
         test(
@@ -662,15 +882,12 @@ void main() {
         'original',
         'ORIGINAL',
       ]) {
-        test('reserves ${jsonEncode(reserved)} ignoring ASCII case', () async {
-          final Map<String, String> before = await snapshot(fixture.root);
-
-          await expectLater(
-            collection.create(collection.original, reserved),
-            throwsA(isA<PidException>()),
+        test('permits ${jsonEncode(reserved)} ignoring ASCII case', () async {
+          final Project variant = await collection.create(
+            collection.original,
+            reserved,
           );
-
-          expect(await snapshot(fixture.root), before);
+          expect(variant.name, 'A $reserved');
         });
       }
 
@@ -686,8 +903,8 @@ void main() {
             'sHaReDnAmE',
           );
 
-          expect(first.name, 'A_SharedName');
-          expect(second.name, 'B_sHaReDnAmE');
+          expect(first.name, 'A SharedName');
+          expect(second.name, 'B sHaReDnAmE');
           expect(first.directory.path, isNot(second.directory.path));
         },
       );
@@ -702,8 +919,8 @@ void main() {
           'sharedname',
         );
 
-        expect(first.name, 'A_SharedName');
-        expect(second.name, 'A_sharedname');
+        expect(first.name, 'A SharedName');
+        expect(second.name, 'A sharedname');
       });
 
       test(
@@ -761,15 +978,15 @@ void main() {
             },
             <String, Object>{
               'assigned': <String>[
-                'A_alpha',
-                'Z_zulu',
-                'AA_afterZ',
-                'AB_afterAA',
-                'AZ_afterAZ',
-                'BA_afterBA',
-                'ZZ_last',
+                'A alpha',
+                'Z zulu',
+                'AA afterZ',
+                'AB afterAA',
+                'AZ afterAZ',
+                'BA afterBA',
+                'ZZ last',
               ],
-              'ZZ': 'ZZ_last',
+              'ZZ': 'ZZ last',
               'overflowRejected': true,
               'overflowWasAtomic': true,
             },
@@ -852,9 +1069,9 @@ void main() {
           'next',
         );
 
-        expect(first.name, 'A_first');
-        expect(deleted.name, 'B_deleted');
-        expect(next.name, 'C_next');
+        expect(first.name, 'A first');
+        expect(deleted.name, 'B deleted');
+        expect(next.name, 'C next');
         expect(await deleted.directory.exists(), isFalse);
       });
 
@@ -922,7 +1139,7 @@ void main() {
           );
           second = await reopened.createVariant(original, 'Second');
         }
-        expect(second.name, 'B_Second');
+        expect(second.name, 'B Second');
       });
 
       test(
@@ -955,7 +1172,7 @@ void main() {
             'original saved',
           );
           final Project retry = await collection.create(first, 'Retry');
-          expect(retry.name, 'B_Retry');
+          expect(retry.name, 'B Retry');
           expect(await retry.sourceFile.readAsString(), 'first saved');
           expect(await first.sourceFile.readAsString(), 'first saved');
         },
@@ -989,7 +1206,7 @@ void main() {
           'Recovered',
         );
 
-        expect(recovered.name, 'A_Recovered');
+        expect(recovered.name, 'A Recovered');
         expect(await staging.exists(), isFalse);
       });
 
@@ -1024,7 +1241,7 @@ void main() {
           );
 
           expect(published.name, 'A_Published');
-          expect(next.name, 'B_Next');
+          expect(next.name, 'B Next');
           expect(await published.directory.exists(), isTrue);
           expect(
             await File(
@@ -1038,29 +1255,26 @@ void main() {
         },
       );
 
-      test(
-        'does not skip an occupied next prefix inferred from a legacy name',
-        () async {
-          final Project legacy = await collection.seed(
-            collection.original,
-            'legacy-prefix-like',
-            'A_Occupied',
-            1,
-          );
+      test('allows a duplicate user name despite a legacy project', () async {
+        final Project legacy = await collection.seed(
+          collection.original,
+          'legacy-prefix-like',
+          'A_Occupied',
+          1,
+        );
+        final Project firstAllocated = await collection.create(
+          collection.original,
+          'occupied',
+        );
+        final Project next = await collection.create(
+          firstAllocated,
+          'Different',
+        );
 
-          await expectLater(
-            collection.create(collection.original, 'occupied'),
-            throwsA(isA<PidException>()),
-          );
-          final Project next = await collection.create(
-            collection.original,
-            'Different',
-          );
-
-          expect(next.name, 'A_Different');
-          expect(await legacy.directory.exists(), isTrue);
-        },
-      );
+        expect(firstAllocated.name, 'A occupied');
+        expect(next.name, 'B Different');
+        expect(await legacy.directory.exists(), isTrue);
+      });
 
       test('copies files from Original and from an existing project', () async {
         await collection.original.sourceFile.writeAsString('original edit\n');
@@ -1071,8 +1285,8 @@ void main() {
         await first.sourceFile.writeAsString('first-project edit\n');
         final Project second = await collection.create(first, 'Second');
 
-        expect(first.name, 'A_First');
-        expect(second.name, 'B_Second');
+        expect(first.name, 'A First');
+        expect(second.name, 'B Second');
         expect(
           await collection.original.sourceFile.readAsString(),
           'original edit\n',
@@ -1095,7 +1309,7 @@ void main() {
           await collection.seed(
             collection.original,
             'legacy-collision',
-            'a_Occupied',
+            'a oCCupied',
             2,
           );
           final Map<String, String> before = await snapshot(fixture.root);
@@ -1127,12 +1341,12 @@ void main() {
             'MiXeD_Name9',
           );
 
-          expect(renamed.name, 'A_MiXeD_Name9');
+          expect(renamed.name, 'A MiXeD_Name9');
           expect(
             (await collection.discover())
                 .singleWhere((Project project) => project.id == target.id)
                 .name,
-            'A_MiXeD_Name9',
+            'A MiXeD_Name9',
           );
         },
       );
@@ -1148,7 +1362,7 @@ void main() {
           final Project renamed = await collection.rename(target, 'bEFORE');
 
           expect(renamed.id, target.id);
-          expect(renamed.name, 'A_bEFORE');
+          expect(renamed.name, 'A bEFORE');
         },
       );
 
@@ -1186,7 +1400,7 @@ void main() {
             'Changed_Description',
           );
 
-          expect(renamed.name, 'E_Changed_Description');
+          expect(renamed.name, 'E Changed_Description');
           expect(renamed.id, id);
           expect(renamed.directory.path, directory);
           expect(await renamed.sourceFile.readAsString(), source);
@@ -1207,7 +1421,7 @@ void main() {
 
           final Project renamed = await collection.rename(target, description);
 
-          expect(renamed.name, 'AA_$description');
+          expect(renamed.name, 'AA $description');
           expect(renamed.name.length, 40);
         },
       );
@@ -1307,7 +1521,7 @@ void main() {
           collection.original,
           'First',
         );
-        expect(firstAllocated.name, 'A_First');
+        expect(firstAllocated.name, 'A First');
         final Project legacy = await collection.create(
           collection.original,
           'LegacyName',
@@ -1414,24 +1628,24 @@ void main() {
       expect(observed.values.toSet().length, 1);
       expect(observed, <String, (String?, String?, bool, bool)>{
         'ToolPlatform.windows/custom=false': (
-          'A_Shared',
-          'B_Shared',
+          'A Shared',
+          'B Shared',
           false,
           true,
         ),
         'ToolPlatform.windows/custom=true': (
-          'A_Shared',
-          'B_Shared',
+          'A Shared',
+          'B Shared',
           false,
           true,
         ),
         'ToolPlatform.linux/custom=false': (
-          'A_Shared',
-          'B_Shared',
+          'A Shared',
+          'B Shared',
           false,
           true,
         ),
-        'ToolPlatform.linux/custom=true': ('A_Shared', 'B_Shared', false, true),
+        'ToolPlatform.linux/custom=true': ('A Shared', 'B Shared', false, true),
       });
     },
   );
@@ -1514,33 +1728,33 @@ void main() {
       expect(observed.values.toSet().length, 1);
       expect(observed, <String, (String?, String?, String?, bool, bool, bool)>{
         'ToolPlatform.windows/custom=false': (
-          'A_Shared',
-          'B_Shared',
-          'B_Renamed',
+          'A Shared',
+          'B Shared',
+          'B Renamed',
           false,
           true,
           true,
         ),
         'ToolPlatform.windows/custom=true': (
-          'A_Shared',
-          'B_Shared',
-          'B_Renamed',
+          'A Shared',
+          'B Shared',
+          'B Renamed',
           false,
           true,
           true,
         ),
         'ToolPlatform.linux/custom=false': (
-          'A_Shared',
-          'B_Shared',
-          'B_Renamed',
+          'A Shared',
+          'B Shared',
+          'B Renamed',
           false,
           true,
           true,
         ),
         'ToolPlatform.linux/custom=true': (
-          'A_Shared',
-          'B_Shared',
-          'B_Renamed',
+          'A Shared',
+          'B Shared',
+          'B Renamed',
           false,
           true,
           true,

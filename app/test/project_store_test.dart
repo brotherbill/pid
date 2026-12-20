@@ -156,7 +156,7 @@ void main() {
       },
     );
 
-    expect(variant.name, 'A_Experiment');
+    expect(variant.name, 'A Experiment');
     expect(variant.id, isNot(original.id));
     expect(variant.isOriginal, isFalse);
     expect(original.isOriginal, isTrue);
@@ -223,7 +223,7 @@ void main() {
     await store.createVariant(original, 'Shared');
     await store.createVariant(otherOriginal, 'shared');
     final Project repeated = await store.createVariant(original, 'SHARED');
-    expect(repeated.name, 'B_SHARED');
+    expect(repeated.name, 'B SHARED');
   });
 
   test(
@@ -239,7 +239,7 @@ void main() {
 
       expect(renamed.id, variant.id);
       expect(renamed.directory.path, variant.directory.path);
-      expect(restarted.name, 'A_After');
+      expect(restarted.name, 'A After');
       await expectLater(
         store.renameProject(original, 'Changed'),
         throwsA(isA<PidException>()),

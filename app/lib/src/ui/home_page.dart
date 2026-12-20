@@ -774,8 +774,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     final String existingName = selected?.name ?? '';
-    final String initialName =
-        renamePrefix != null && existingName.startsWith('${renamePrefix}_')
+    final bool hasRenamePrefix =
+        renamePrefix != null &&
+        (existingName.startsWith('$renamePrefix ') ||
+            existingName.startsWith('${renamePrefix}_'));
+    final String initialName = hasRenamePrefix
         ? existingName.substring(renamePrefix.length + 1)
         : existingName;
     final String? name = await showDialog<String>(
@@ -2112,6 +2115,10 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
     text: widget.initialName,
   );
 
+  String _submittedName(String value) => widget.action == _VariantAction.create
+      ? ProjectNameRules.trimTrailingSpaces(value)
+      : value;
+
   @override
   void dispose() {
     _controller.dispose();
@@ -2122,11 +2129,13 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
   Widget build(BuildContext context) {
     final int? maximumLength = widget.prefix == null
         ? null
-        : ProjectNameRules.maximumDescriptionLength(widget.prefix!.length);
+        : widget.action == _VariantAction.create
+        ? ProjectNameRules.maximumDescriptionLength(widget.prefix!.length)
+        : ProjectNameRules.maximumFullNameLength - widget.prefix!.length - 1;
     return AlertDialog(
       title: Text(
         widget.action == _VariantAction.create
-            ? 'New Variant'
+            ? 'New Program Variant'
             : 'Rename Variant',
       ),
       content: SizedBox(
@@ -2143,7 +2152,7 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
               Row(
                 children: <Widget>[
                   const Text('New name: '),
-                  Text('${widget.prefix}_'),
+                  Text('${widget.prefix} '),
                 ],
               ),
               const SizedBox(height: 4),
@@ -2159,13 +2168,15 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
                         : <TextInputFormatter>[
                             _ProjectDescriptionInputFormatter(
                               maximumLength: maximumLength,
+                              allowSpaces:
+                                  widget.action == _VariantAction.create,
                             ),
                           ],
                     decoration: const InputDecoration(
                       labelText: 'Descriptive name',
                     ),
                     onSubmitted: (String value) =>
-                        Navigator.pop(context, value),
+                        Navigator.pop(context, _submittedName(value)),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -2184,7 +2195,8 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text),
+          onPressed: () =>
+              Navigator.pop(context, _submittedName(_controller.text)),
           child: Text(
             widget.action == _VariantAction.create ? 'Create' : 'Rename',
           ),
@@ -2195,29 +2207,21 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
 }
 
 class _ProjectDescriptionInputFormatter extends TextInputFormatter {
-  const _ProjectDescriptionInputFormatter({required this.maximumLength});
+  const _ProjectDescriptionInputFormatter({
+    required this.maximumLength,
+    required this.allowSpaces,
+  });
 
   final int maximumLength;
+  final bool allowSpaces;
 
   @override
   TextEditingValue formatEditUpdate(
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
-    final _InsertedText inserted = _insertedText(oldValue, newValue);
-    final bool isMultiCharacterEdit = inserted.text.length > 1;
-    if (isMultiCharacterEdit &&
-        (newValue.text.length > maximumLength ||
-            !_isValidDescriptiveText(newValue.text))) {
-      return oldValue;
-    }
-    if (inserted.text.isEmpty &&
-        newValue.text.isNotEmpty &&
-        !ProjectNameRules.isAsciiLetter(newValue.text.codeUnitAt(0))) {
-      return oldValue;
-    }
-    if (inserted.text.length == 1 &&
-        !_isAllowedAt(inserted.text.codeUnitAt(0), inserted.offset)) {
+    if (newValue.text.length > maximumLength ||
+        !_isValidDescriptiveText(newValue.text)) {
       return oldValue;
     }
     return newValue;
@@ -2230,43 +2234,26 @@ class _ProjectDescriptionInputFormatter extends TextInputFormatter {
     if (!ProjectNameRules.isAsciiLetter(value.codeUnitAt(0))) {
       return false;
     }
-    return value.codeUnits.skip(1).every(ProjectNameRules.isAllowedAfterFirst);
-  }
-
-  bool _isAllowedAt(int unit, int offset) => offset == 0
-      ? ProjectNameRules.isAsciiLetter(unit)
-      : ProjectNameRules.isAllowedAfterFirst(unit);
-
-  static _InsertedText _insertedText(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    var prefix = 0;
-    final int minimumLength = oldValue.text.length < newValue.text.length
-        ? oldValue.text.length
-        : newValue.text.length;
-    while (prefix < minimumLength &&
-        oldValue.text.codeUnitAt(prefix) == newValue.text.codeUnitAt(prefix)) {
-      prefix++;
+    if (allowSpaces) {
+      try {
+        ProjectNameRules.validateDescriptiveName(
+          ProjectNameRules.trimTrailingSpaces(value),
+          prefixLength: 1,
+        );
+        return true;
+      } on PidException {
+        return false;
+      }
     }
-    var oldSuffix = oldValue.text.length;
-    var newSuffix = newValue.text.length;
-    while (oldSuffix > prefix &&
-        newSuffix > prefix &&
-        oldValue.text.codeUnitAt(oldSuffix - 1) ==
-            newValue.text.codeUnitAt(newSuffix - 1)) {
-      oldSuffix--;
-      newSuffix--;
-    }
-    return _InsertedText(prefix, newValue.text.substring(prefix, newSuffix));
+    return value.codeUnits
+        .skip(1)
+        .every(
+          (int unit) =>
+              ProjectNameRules.isAsciiLetter(unit) ||
+              (unit >= 0x30 && unit <= 0x39) ||
+              unit == 0x5f,
+        );
   }
-}
-
-class _InsertedText {
-  const _InsertedText(this.offset, this.text);
-
-  final int offset;
-  final String text;
 }
 
 class _RestoreFailurePanel extends StatelessWidget {
