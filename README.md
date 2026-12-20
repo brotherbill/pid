@@ -108,8 +108,33 @@ flutter pub get
 ```powershell
 Set-Location C:\dev\repos\pid\app
 flutter pub get
-flutter build windows --release
+Set-Location ..
+dart app/tool/build.dart windows release
 ```
+
+The build wrapper allocates from the tracked `.pid-build-number` counter at
+the repository root. Its initial value is `0`. Run these commands from the
+repository root:
+
+```text
+dart app/tool/build.dart windows development
+dart app/tool/build.dart windows release
+dart app/tool/build.dart linux development
+dart app/tool/build.dart linux release
+```
+
+Each wrapper invocation persists the next build number before running
+`flutter build`, captures one local timestamp, and embeds both values into the
+Flutter application. Failed and interrupted builds consume their allocations.
+Development builds permit dirty worktrees. The wrapper never stages, commits,
+pushes, resets, cleans, or tags repository content. Direct `flutter build`
+commands bypass authoritative numbering.
+
+Linux provisioning happens before allocation in a dedicated system-temporary
+workspace. The wrapper generates standard Flutter Linux scaffolding, overlays
+the current working `app/` source, preserves that workspace, and prints the
+allocated identity, workspace, and executable path. No generated Linux
+scaffolding or Linux build output is written into this repository.
 
 ## Launch the application
 

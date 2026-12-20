@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../build_identity.dart';
 import '../core/pid_exception.dart';
 import '../custom_lesson_store.dart';
 import '../models.dart';
@@ -11,11 +12,13 @@ class HomePage extends StatefulWidget {
   const HomePage({
     required this.controller,
     required this.startupError,
+    this.buildIdentity,
     super.key,
   });
 
   final PidController? controller;
   final PidException? startupError;
+  final BuildIdentity? buildIdentity;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -241,7 +244,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         controller.selectedProject == null;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('PiD — Programming in D'),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            const Text('PiD — Programming in D'),
+            const SizedBox(width: 24),
+            Builder(
+              builder: (BuildContext context) {
+                final TextStyle titleStyle = DefaultTextStyle.of(context).style;
+                return Text(
+                  widget.buildIdentity?.displayText ??
+                      'Build identity unavailable',
+                  style: titleStyle.copyWith(
+                    fontSize: titleStyle.fontSize == null
+                        ? 12
+                        : titleStyle.fontSize! * 0.6,
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
         actions: <Widget>[
           IconButton(
             tooltip: 'Refresh tool detection',

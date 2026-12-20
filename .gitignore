@@ -3,6 +3,9 @@ app/.dart_tool/
 app/.flutter-plugins-dependencies
 app/build/
 app/coverage/
+.pid-build-number.lock
+.pid-build-number.next
+.pid-build-number.previous
 
 # Learner projects and disposable D build output
 dev/*
