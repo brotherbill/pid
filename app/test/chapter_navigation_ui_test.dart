@@ -573,11 +573,15 @@ void main() {
     expect(refreshButton, findsOneWidget);
     final Rect fieldRect = tester.getRect(chapterField);
     final Rect buttonRect = tester.getRect(refreshButton);
+    expect(fieldRect.width, 80);
     expect(
       buttonRect.center.dy,
       moreOrLessEquals(fieldRect.center.dy, epsilon: 1),
     );
     final Rect clearRect = tester.getRect(find.byTooltip('Clear chapter'));
+    expect(fieldRect.left, moreOrLessEquals(444.1, epsilon: 0.1));
+    expect(clearRect.left, moreOrLessEquals(536.1, epsilon: 0.1));
+    expect(buttonRect.left, moreOrLessEquals(596.1, epsilon: 0.1));
     expect(clearRect.left - fieldRect.right, moreOrLessEquals(12, epsilon: 1));
     expect(buttonRect.left - clearRect.right, moreOrLessEquals(20, epsilon: 1));
   });

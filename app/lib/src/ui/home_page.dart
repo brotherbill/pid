@@ -372,7 +372,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
                       SizedBox(
-                        width: 160,
+                        width: 80,
                         child: TextField(
                           controller: _chapterController,
                           focusNode: _chapterFocusNode,
