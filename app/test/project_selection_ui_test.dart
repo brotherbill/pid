@@ -3266,7 +3266,7 @@ void main() {
   });
 
   testWidgets(
-    'DOUBLE-CLICK-02..05 variant double click selects but never launches',
+    'DOUBLE-CLICK-02..05 variant double click selects and opens target',
     (WidgetTester tester) async {
       controller.availableLessons = lessons(1);
       controller.selectedLesson = controller.availableLessons.single;
@@ -3281,12 +3281,114 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.selectedProject?.id, target.id);
-      expect(controller.testVsCode.launchCount, 0);
+      expect(controller.testVsCode.launchedProjectIds, <String>[target.id]);
     },
   );
 
   testWidgets(
-    'DOUBLE-CLICK-06 Original double click does not restore or open',
+    'DOUBLE-CLICK-RED preserves Original when the row moves between clicks',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p093_a_double_original_stable',
+      );
+      final List<Project> variants = <Project>[];
+      await tester.runAsync(() async {
+        Project source = prepared.$2;
+        for (int index = 0; index < 8; index++) {
+          source = await controller.projects.createVariant(
+            source,
+            'Variant $index',
+          );
+          variants.add(source);
+        }
+      });
+      final List<Project> discovered = (await tester.runAsync(
+        () => controller.projects.discoverProjects(prepared.$1),
+      ))!;
+      controller
+        ..availableProjects = discovered
+        ..selectedProject = prepared.$2;
+      makeReadyToLaunch();
+      int restoreOperations = 0;
+      controller.restoreHandler = (bool allowUnknown) async {
+        restoreOperations++;
+      };
+      await pumpPage(tester, size: const Size(1280, 500));
+
+      final Offset originalCenter = tester.getCenter(tile('Original'));
+      await tester.tapAt(originalCenter);
+      await tester.pump();
+      expect(controller.selectedProject?.id, prepared.$2.id);
+      controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+      final ScrollableState projectScroll = tester.state<ScrollableState>(
+        find.ancestor(of: tile('Original'), matching: find.byType(Scrollable)),
+      );
+      projectScroll.position.jumpTo(78);
+      await tester.pump();
+      await tester.tapAt(originalCenter);
+      await tester.pumpAndSettle();
+
+      expect(controller.selectedProject?.id, prepared.$2.id);
+      expect(restoreOperations, 1);
+    },
+  );
+
+  testWidgets(
+    'DOUBLE-CLICK-RED preserves Original after project list refresh',
+    (WidgetTester tester) async {
+      final (Lesson, Project) prepared = await prepareRealLesson(
+        tester,
+        'c01_p096_a_double_original_refresh',
+      );
+      await tester.runAsync(() async {
+        Project source = prepared.$2;
+        for (int index = 0; index < 8; index++) {
+          source = await controller.projects.createVariant(
+            source,
+            'Refreshed variant $index',
+          );
+        }
+      });
+      final List<Project> rediscovered = (await tester.runAsync(
+        () => controller.projects.discoverProjects(prepared.$1),
+      ))!;
+      controller
+        ..availableProjects = rediscovered
+        ..selectedProject = rediscovered.singleWhere(
+          (Project project) => project.isOriginal,
+        );
+      makeReadyToLaunch();
+      int restoreOperations = 0;
+      controller.restoreHandler = (bool allowUnknown) async {
+        restoreOperations++;
+      };
+      await pumpPage(tester, size: const Size(1280, 500));
+
+      final Offset originalCenter = tester.getCenter(tile('Original'));
+      await tester.tapAt(originalCenter);
+      await tester.pump();
+      controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+      controller.availableProjects = List<Project>.of(rediscovered);
+      controller.notifyListeners();
+      await tester.pump();
+      final ScrollableState projectScroll = tester.state<ScrollableState>(
+        find.ancestor(of: tile('Original'), matching: find.byType(Scrollable)),
+      );
+      projectScroll.position.jumpTo(78);
+      await tester.pump();
+      await tester.tapAt(originalCenter);
+      await tester.pumpAndSettle();
+
+      expect(controller.selectedProject?.isOriginal, isTrue);
+      expect(restoreOperations, 1);
+    },
+  );
+
+  testWidgets(
+    'DOUBLE-CLICK-06 Original double click uses safe restore workflow',
     (WidgetTester tester) async {
       final (Lesson, Project) prepared = await prepareRealLesson(
         tester,
@@ -3310,10 +3412,12 @@ void main() {
       await tester.tap(tile('Original'));
       await tester.tap(tile('Original'));
       await tester.pumpAndSettle();
-      await tester.pump();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Restore despite uncertain activity?'), findsOneWidget);
       expect(launchOperations, 0);
       expect(restoreOperations, 0);
+      await tester.tap(find.text('Restore Anyway & Open'));
+      await tester.pumpAndSettle();
+      expect(restoreOperations, 1);
     },
   );
 
@@ -3347,6 +3451,7 @@ void main() {
       controller.selectedLesson = controller.availableLessons.single;
       controller.availableProjects = projects(3);
       controller.selectedProject = controller.availableProjects.first;
+      makeReadyToLaunch();
       await pumpPage(tester);
       final Project target = controller.availableProjects[1];
       final Project adjacent = controller.availableProjects[2];
@@ -3357,7 +3462,7 @@ void main() {
 
       expect(controller.selectedProject?.id, target.id);
       expect(controller.selectedProject?.id, isNot(adjacent.id));
-      expect(controller.testVsCode.launchCount, 0);
+      expect(controller.testVsCode.launchedProjectIds, <String>[target.id]);
     },
   );
 

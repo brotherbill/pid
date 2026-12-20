@@ -698,6 +698,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                         controller,
                                                       ),
                                                 ),
+                                            onOpen: () =>
+                                                _launchSelectedProject(
+                                                  controller,
+                                                ),
                                           ),
                                         ),
                                       ],
@@ -1359,12 +1363,17 @@ class _ProjectsPanel extends StatefulWidget {
 
 class _ProjectsPanelState extends State<_ProjectsPanel> {
   static const double _projectTileExtent = 78;
+  static const Duration _doubleClickInterval = Duration(seconds: 1);
 
   final Map<String, GlobalKey> _projectKeys = <String, GlobalKey>{};
   final Map<String, FocusNode> _projectFocusNodes = <String, FocusNode>{};
   final FocusNode _panelFocusNode = FocusNode();
   String? _focusedProjectId;
   bool _visibilityScheduled = false;
+  Project? _lastClickedProject;
+  Offset? _lastClickPosition;
+  DateTime? _lastClickTime;
+  Project? _doubleClickTarget;
 
   GlobalKey _keyFor(Project project) {
     return _projectKeys.putIfAbsent(project.id, GlobalKey.new);
@@ -1487,6 +1496,40 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
     }
   }
 
+  void _handlePointerDown(PointerDownEvent event, Project project) {
+    widget.onTapDown(event.position);
+    if ((event.buttons & kPrimaryMouseButton) == 0) {
+      return;
+    }
+    final DateTime now = DateTime.now();
+    final bool isDoubleClick =
+        _lastClickedProject != null &&
+        _lastClickTime != null &&
+        _lastClickPosition != null &&
+        now.difference(_lastClickTime!) <= _doubleClickInterval &&
+        (event.position - _lastClickPosition!).distance <= 8;
+    _doubleClickTarget = isDoubleClick ? _lastClickedProject : null;
+    _lastClickedProject = project;
+    _lastClickPosition = event.position;
+    _lastClickTime = now;
+  }
+
+  Future<void> _handleTap(Project project) async {
+    final Project? doubleClickTarget = _doubleClickTarget;
+    _doubleClickTarget = null;
+    if (doubleClickTarget != null) {
+      if (widget.controller.selectedProject?.id != doubleClickTarget.id) {
+        await widget.onSelect(doubleClickTarget);
+      }
+      if (mounted &&
+          widget.controller.selectedProject?.id == doubleClickTarget.id) {
+        await widget.onOpen();
+      }
+      return;
+    }
+    await widget.onSelect(project);
+  }
+
   @override
   Widget build(BuildContext context) {
     final PidController controller = widget.controller;
@@ -1566,7 +1609,7 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Listener(
                           onPointerDown: (PointerDownEvent event) {
-                            widget.onTapDown(event.position);
+                            _handlePointerDown(event, project);
                             if ((event.buttons & kSecondaryMouseButton) != 0) {
                               widget.onContextMenu(
                                 context,
@@ -1662,7 +1705,7 @@ class _ProjectsPanelState extends State<_ProjectsPanel> {
                                     ? 'Want to keep your edits? Create a new project. Original resets on next open.'
                                     : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
                               ),
-                              onTap: () => widget.onSelect(project),
+                              onTap: () => _handleTap(project),
                             ),
                           ),
                         ),
@@ -1856,12 +1899,14 @@ class _CustomProjectsPanel extends StatefulWidget {
     required this.onRenameVariant,
     required this.onDeleteVariant,
     required this.onContextMenu,
+    required this.onOpen,
   });
 
   final PidController controller;
   final ScrollController scrollController;
   final void Function(Offset) onTapDown;
   final Future<void> Function(Project) onSelect;
+  final Future<void> Function() onOpen;
   final VoidCallback onCreateVariant;
   final VoidCallback onRenameVariant;
   final VoidCallback onDeleteVariant;
@@ -1877,8 +1922,48 @@ class _CustomProjectsPanel extends StatefulWidget {
 }
 
 class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
+  static const Duration _doubleClickInterval = Duration(seconds: 1);
+
   final Map<String, GlobalKey> _keys = <String, GlobalKey>{};
   bool _scheduled = false;
+  Project? _lastClickedProject;
+  Offset? _lastClickPosition;
+  DateTime? _lastClickTime;
+  Project? _doubleClickTarget;
+
+  void _handlePointerDown(PointerDownEvent event, Project project) {
+    widget.onTapDown(event.position);
+    if ((event.buttons & kPrimaryMouseButton) == 0) {
+      return;
+    }
+    final DateTime now = DateTime.now();
+    final bool isDoubleClick =
+        _lastClickedProject != null &&
+        _lastClickTime != null &&
+        _lastClickPosition != null &&
+        now.difference(_lastClickTime!) <= _doubleClickInterval &&
+        (event.position - _lastClickPosition!).distance <= 8;
+    _doubleClickTarget = isDoubleClick ? _lastClickedProject : null;
+    _lastClickedProject = project;
+    _lastClickPosition = event.position;
+    _lastClickTime = now;
+  }
+
+  Future<void> _handleTap(Project project) async {
+    final Project? doubleClickTarget = _doubleClickTarget;
+    _doubleClickTarget = null;
+    if (doubleClickTarget != null) {
+      if (widget.controller.selectedCustomProject?.id != doubleClickTarget.id) {
+        await widget.onSelect(doubleClickTarget);
+      }
+      if (mounted &&
+          widget.controller.selectedCustomProject?.id == doubleClickTarget.id) {
+        await widget.onOpen();
+      }
+      return;
+    }
+    await widget.onSelect(project);
+  }
 
   void _scheduleVisibility() {
     if (_scheduled || widget.controller.availableCustomProjects.isEmpty) {
@@ -1999,7 +2084,7 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Listener(
                           onPointerDown: (PointerDownEvent event) {
-                            widget.onTapDown(event.position);
+                            _handlePointerDown(event, project);
                             if ((event.buttons & kSecondaryMouseButton) != 0) {
                               widget.onContextMenu(
                                 context,
@@ -2029,7 +2114,7 @@ class _CustomProjectsPanelState extends State<_CustomProjectsPanel> {
                                   ? 'Protected Original'
                                   : 'Variant · ${project.createdAt.toLocal().toIso8601String()}',
                             ),
-                            onTap: () => widget.onSelect(project),
+                            onTap: () => _handleTap(project),
                           ),
                         ),
                       );
