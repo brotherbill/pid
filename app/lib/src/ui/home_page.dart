@@ -1934,7 +1934,7 @@ class _VariantActions extends StatelessWidget {
           ),
           if (selected != null && !selected.isOriginal) ...<Widget>[
             IconButton(
-              tooltip: 'Rename Variant',
+              tooltip: 'Rename Program Variant',
               constraints: const BoxConstraints.tightFor(width: 40, height: 40),
               padding: EdgeInsets.zero,
               onPressed: controller.canRenameVariant ? onRename : null,
