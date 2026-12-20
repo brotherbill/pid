@@ -278,8 +278,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         padding: const EdgeInsets.all(20),
         child: Column(
           children: <Widget>[
-            Wrap(
-              spacing: 8,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 OutlinedButton(
                   onPressed: controller.busy
@@ -291,6 +291,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   child: const Text('PiD Lessons'),
                 ),
+                const SizedBox(width: 8),
                 OutlinedButton(
                   onPressed: controller.busy
                       ? null
@@ -301,15 +302,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   child: const Text('My Lessons'),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            if (controller.tab == LessonTab.pidLessons)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
+                if (controller.tab == LessonTab.pidLessons) ...<Widget>[
+                  const SizedBox(width: 24),
                   Row(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
                       SizedBox(
                         width: 160,
@@ -345,8 +342,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     child: const Text('Refresh Chapter'),
                   ),
                 ],
-              )
-            else
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (controller.tab == LessonTab.myLessons) ...<Widget>[
               Row(
                 children: <Widget>[
                   Expanded(
@@ -370,7 +369,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                 ],
               ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
+            ],
             if (controller.error != null) ...<Widget>[
               _Message(
                 icon: Icons.error_outline,

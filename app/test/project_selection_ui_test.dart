@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
@@ -71,9 +72,16 @@ class _ProjectSelectionController extends PidController {
   Future<void> Function(String name)? createVariantHandler;
   Future<void> Function()? launchHandler;
   Future<void> Function(bool allowUnknown)? restoreHandler;
+  Future<bool> Function(String chapter)? chapterChangeHandler;
 
   @override
   Future<void> initialize() async {}
+
+  @override
+  Future<bool> changeChapter(String value) {
+    final Future<bool> Function(String chapter)? handler = chapterChangeHandler;
+    return handler?.call(value) ?? super.changeChapter(value);
+  }
 
   @override
   Future<void> createVariant(String name) async {
@@ -2576,4 +2584,232 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  group('COMPACT-CHAPTER-RED', () {
+    Finder chapterField() => find.byWidgetPredicate(
+      (Widget widget) =>
+          widget is TextField && widget.decoration?.labelText == 'Chapter',
+    );
+
+    Rect paneRect(WidgetTester tester, String filterLabel) => tester.getRect(
+      find.ancestor(
+        of: find.widgetWithText(TextField, filterLabel),
+        matching: find.byType(Card),
+      ),
+    );
+
+    void preparePidLayout() {
+      controller.availableLessons = lessons(30);
+      controller.selectedLesson = controller.availableLessons.first;
+      controller.availableProjects = projects(30);
+      controller.selectedProject = controller.availableProjects.first;
+      controller.status = 'Chapter 01 loaded.';
+    }
+
+    List<(Finder, Rect)> pidControls(WidgetTester tester) {
+      final List<Finder> finders = <Finder>[
+        find.widgetWithText(OutlinedButton, 'PiD Lessons'),
+        find.widgetWithText(OutlinedButton, 'My Lessons'),
+        chapterField(),
+        find.byTooltip('Clear chapter'),
+        find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+      ];
+      return finders
+          .map((Finder finder) => (finder, tester.getRect(finder)))
+          .toList();
+    }
+
+    testWidgets('COMPACT-CHAPTER-RED-01..05 PiD controls share one band', (
+      WidgetTester tester,
+    ) async {
+      preparePidLayout();
+      await pumpPage(tester, size: const Size(1280, 720));
+
+      final List<Rect> controls = pidControls(tester)
+          .map(((Finder, Rect) control) => control.$2)
+          .toList();
+      final double expectedCenter = controls.first.center.dy;
+      for (final Rect control in controls.skip(1)) {
+        expect(
+          (control.center.dy - expectedCenter).abs(),
+          lessThanOrEqualTo(2),
+        );
+      }
+      expect(
+        controls[2].left - controls[1].right,
+        moreOrLessEquals(24, epsilon: 0.1),
+      );
+      expect(find.byTooltip('Clear chapter'), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+      'COMPACT-CHAPTER-RED-06..10 status and panes move upward and grow',
+      (WidgetTester tester) async {
+        preparePidLayout();
+        await pumpPage(tester, size: const Size(1280, 720));
+
+        final Finder status = find.text('Chapter 01 loaded.');
+        final Rect statusRect = tester.getRect(status);
+        final List<Rect> controls = pidControls(tester)
+            .map(((Finder, Rect) control) => control.$2)
+            .toList();
+        expect(statusRect.top, greaterThan(controls.first.bottom));
+
+        final Rect lessonsPane = paneRect(tester, 'Filter lessons');
+        final Rect projectsPane = paneRect(tester, 'Filter projects');
+        final double legacyChapterRowHeight = controls
+            .skip(2)
+            .map((Rect control) => control.height)
+            .reduce(math.max);
+        final double legacyPaneTop =
+            controls.first.bottom +
+            16 +
+            legacyChapterRowHeight +
+            16 +
+            statusRect.height +
+            12;
+        final double legacyPaneBottom = lessonsPane.bottom;
+        final double legacyPaneHeight = legacyPaneBottom - legacyPaneTop;
+
+        expect(lessonsPane.top, lessThanOrEqualTo(legacyPaneTop - 40));
+        expect(projectsPane.top, lessThanOrEqualTo(legacyPaneTop - 40));
+        expect(lessonsPane.height, greaterThanOrEqualTo(legacyPaneHeight + 40));
+        expect(
+          projectsPane.height,
+          greaterThanOrEqualTo(legacyPaneHeight + 40),
+        );
+        expect(lessonsPane.height, moreOrLessEquals(projectsPane.height));
+        expect(projectsPane.width / lessonsPane.width, closeTo(5 / 4, 0.02));
+
+        final double filterDelta =
+            tester
+                .getTopLeft(find.widgetWithText(TextField, 'Filter lessons'))
+                .dy -
+            tester
+                .getTopLeft(find.widgetWithText(TextField, 'Filter projects'))
+                .dy;
+        expect(filterDelta.abs(), lessThan(1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'COMPACT-CHAPTER-RED-11..13 controls, scrolling, and footer remain usable',
+      (WidgetTester tester) async {
+        preparePidLayout();
+        final List<String> changedChapters = <String>[];
+        controller.chapterChangeHandler = (String chapter) async {
+          changedChapters.add(chapter);
+          return true;
+        };
+        await pumpPage(tester, size: const Size(1280, 720));
+
+        final Finder clear = find.byTooltip('Clear chapter');
+        expect(clear, findsOneWidget);
+        await tester.enterText(chapterField(), '02');
+        await tester.tap(clear);
+        await tester.pump();
+        expect(tester.widget<TextField>(chapterField()).controller!.text, '');
+
+        await tester.enterText(chapterField(), '03');
+        await tester.tap(
+          find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+        );
+        await tester.pump();
+        expect(changedChapters, <String>['03']);
+
+        final ScrollableState lessonList = tester.state<ScrollableState>(
+          find.ancestor(
+            of: tile('lesson 1'),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        final ScrollableState projectList = tester.state<ScrollableState>(
+          find.ancestor(
+            of: tile('project 1'),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(lessonList.position.maxScrollExtent, greaterThan(0));
+        expect(projectList.position.maxScrollExtent, greaterThan(0));
+        await tester.tap(tile('lesson 2'));
+        await tester.pumpAndSettle();
+        expect(controller.selectedLesson?.displayName, 'lesson 2');
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(controller.selectedLesson?.displayName, 'lesson 2');
+
+        expect(
+          find.widgetWithText(FilledButton, 'Open in VS Code'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    for (final (String name, LessonTab tab, String? status, String? error)
+        in <(String, LessonTab, String?, String?)>[
+          ('My Lessons', LessonTab.myLessons, null, null),
+          ('status absent', LessonTab.pidLessons, null, null),
+          ('error visible', LessonTab.pidLessons, null, 'Chapter failed.'),
+        ]) {
+      testWidgets('COMPACT-CHAPTER-RED-14..15 $name layout remains valid', (
+        WidgetTester tester,
+      ) async {
+        if (tab == LessonTab.pidLessons) {
+          preparePidLayout();
+        } else {
+          final CustomLesson lesson = CustomLesson(
+            id: 'custom-lesson',
+            name: 'My Lesson',
+            createdAt: DateTime(2026),
+            lastOpenedAt: null,
+            directory: Directory(fixture.path),
+            projects: projects(12),
+          );
+          controller.tab = LessonTab.myLessons;
+          controller.availableCustomLessons = <CustomLesson>[lesson];
+          controller.selectedCustomLesson = lesson;
+          controller.availableCustomProjects = lesson.projects;
+          controller.selectedCustomProject = lesson.projects.first;
+        }
+        controller.status = status;
+        controller.error = error;
+        await pumpPage(
+          tester,
+          size: tab == LessonTab.myLessons
+              ? const Size(1280, 720)
+              : const Size(1280, 720),
+        );
+
+        if (tab == LessonTab.pidLessons) {
+          expect(find.byTooltip('Clear chapter'), findsOneWidget);
+          expect(
+            find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Chapter 01 loaded.'),
+            status == null ? findsNothing : findsOneWidget,
+          );
+        } else {
+          expect(find.byTooltip('Clear chapter'), findsNothing);
+          expect(
+            find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+            findsNothing,
+          );
+          expect(
+            find.widgetWithText(TextField, 'Filter custom lessons'),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Open in VS Code'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
 }
