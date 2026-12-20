@@ -214,6 +214,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> loadJetBrainsMono(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final FontLoader loader = FontLoader('JetBrains Mono');
+      loader.addFont(rootBundle.load('assets/fonts/JetBrainsMono-Regular.ttf'));
+      await loader.load();
+    });
+  }
+
   Future<(Lesson, Project)> prepareRealLesson(
     WidgetTester tester,
     String id,
@@ -1394,7 +1402,7 @@ void main() {
 
       await tester.tap(delete);
       await tester.pumpAndSettle();
-      expect(find.text('Delete Variant?'), findsOneWidget);
+      expect(find.text('Delete Program Variant'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
     },
@@ -1462,7 +1470,7 @@ void main() {
 
       await tester.tap(delete);
       await tester.pumpAndSettle();
-      expect(find.text('Delete Variant?'), findsOneWidget);
+      expect(find.text('Delete Program Variant'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
     },
@@ -1996,14 +2004,13 @@ void main() {
     WidgetTester tester,
   ) async {
     await prepareRealLesson(tester, 'c01_p022_a_dialog_geometry');
+    await loadJetBrainsMono(tester);
     await pumpPage(tester, size: const Size(1280, 800));
     await openVariantDialog(tester);
     final Rect before = tester.getRect(find.byType(AlertDialog));
     final Finder field = variantNameField();
     final Rect fieldRect = tester.getRect(field);
-    final TextStyle style =
-        Theme.of(tester.element(field)).textTheme.bodyLarge ??
-        const TextStyle(fontSize: 16);
+    final TextStyle style = tester.widget<TextField>(field).style!;
     final String exemplar = 'Project_Name09' * 2 + 'ProjectNam';
     final TextPainter textPainter = TextPainter(
       text: TextSpan(text: exemplar, style: style),
@@ -2011,11 +2018,244 @@ void main() {
     )..layout();
 
     expect(textPainter.text!.toPlainText().length, 38);
-    expect(fieldRect.width, greaterThanOrEqualTo(textPainter.width));
+    expect(fieldRect.width, 475);
+    expect(textPainter.width, lessThan(fieldRect.width));
     await tester.enterText(field, 'P' * 38);
     await tester.pump();
+    final TextField textField = tester.widget<TextField>(field);
+    expect(textField.controller!.text, 'P' * 38);
+    expect(
+      textField.controller!.selection,
+      const TextSelection.collapsed(offset: 38),
+    );
     final Rect after = tester.getRect(find.byType(AlertDialog));
     expect(after.size, before.size);
+  });
+
+  testWidgets('variant dialogs use a shared narrower width for 40 characters', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+      tester,
+      'c01_p218_a_variant_dialog_geometry',
+      'Existing',
+    );
+    await loadJetBrainsMono(tester);
+    await pumpPage(tester, size: const Size(1280, 720));
+    await openVariantDialog(tester);
+    final double newWidth = tester
+        .widget<SizedBox>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byWidgetPredicate(
+              (Widget widget) =>
+                  widget is SizedBox &&
+                  widget.width != null &&
+                  widget.child is Column,
+            ),
+          ),
+        )
+        .width!;
+    final TextField newField = tester.widget<TextField>(variantNameField());
+    final TextStyle newStyle = newField.style!;
+    await tester.enterText(variantNameField(), 'W' * 40);
+    await tester.pump();
+    expect(newField.controller!.text, 'W' * 40);
+    expect(tester.getRect(variantNameField()).width, 475);
+    expect(find.text('B '), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('Create'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await seedSurvivingProject(tester, prepared.$1, 26, 'Boundary');
+    controller.availableProjects = (await tester.runAsync(
+      () => controller.projects.discoverProjects(prepared.$1),
+    ))!;
+    controller.selectedProject = prepared.$2;
+    controller.notifyListeners();
+    await tester.pump();
+    await openVariantDialog(tester);
+    expect(find.text('AA '), findsOneWidget);
+    expect(
+      tester
+          .widget<SizedBox>(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.byWidgetPredicate(
+                (Widget widget) =>
+                    widget is SizedBox &&
+                    widget.width != null &&
+                    widget.child is Column,
+              ),
+            ),
+          )
+          .width,
+      newWidth,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    controller.selectedProject = prepared.$3;
+    controller.notifyListeners();
+    await tester.pump();
+    await openVariantDialog(tester, rename: true);
+    final double renameWidth = tester
+        .widget<SizedBox>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byWidgetPredicate(
+              (Widget widget) =>
+                  widget is SizedBox &&
+                  widget.width != null &&
+                  widget.child is Column,
+            ),
+          ),
+        )
+        .width!;
+    final TextField renameField = tester.widget<TextField>(variantNameField());
+    final TextStyle renameStyle = renameField.style!;
+    await tester.enterText(variantNameField(), 'M' * 40);
+    await tester.pump();
+    expect(renameField.controller!.text, 'M' * 40);
+    expect(find.text('A '), findsOneWidget);
+    expect(
+      find.descendant(of: variantNameField(), matching: find.text('A ')),
+      findsNothing,
+    );
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('Rename'), findsOneWidget);
+
+    expect(renameStyle, newStyle);
+    expect(tester.getRect(variantNameField()).width, 475);
+    expect(newWidth, renameWidth);
+    expect(newWidth, 545);
+    expect(renameWidth, 545);
+  });
+
+  testWidgets('variant dialog fields render JetBrains Mono', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+      tester,
+      'c01_p220_a_variant_font',
+      'Existing',
+    );
+    await loadJetBrainsMono(tester);
+    await pumpPage(tester, size: const Size(1280, 720));
+    await openVariantDialog(tester);
+    final TextStyle? createStyle = tester
+        .widget<TextField>(variantNameField())
+        .style;
+    expect(createStyle?.fontFamily, 'JetBrains Mono');
+    expect(
+      createStyle?.fontSize,
+      Theme.of(tester.element(variantNameField()))
+          .textTheme
+          .bodyLarge
+          ?.fontSize,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    controller.selectedProject = prepared.$3;
+    controller.notifyListeners();
+    await tester.pump();
+    await openVariantDialog(tester, rename: true);
+    final TextStyle? renameStyle = tester
+        .widget<TextField>(variantNameField())
+        .style;
+    expect(renameStyle?.fontFamily, 'JetBrains Mono');
+    expect(renameStyle?.fontSize, createStyle?.fontSize);
+  });
+
+  test('JetBrains Mono asset is actually bundled and loadable', () async {
+    final ByteData font = await rootBundle.load(
+      'assets/fonts/JetBrainsMono-Regular.ttf',
+    );
+
+    expect(font.lengthInBytes, greaterThan(10000));
+  });
+
+  testWidgets(
+    'JetBrains Mono dialogs fit 40 characters with padding and clear control',
+    (WidgetTester tester) async {
+      final (Lesson, Project, Project) prepared = await prepareRenameTarget(
+        tester,
+        'c01_p221_a_variant_font_geometry',
+        'Existing',
+      );
+      await loadJetBrainsMono(tester);
+      await pumpPage(tester, size: const Size(1280, 720));
+
+      for (final bool rename in <bool>[false, true]) {
+        controller.selectedProject = rename ? prepared.$3 : prepared.$2;
+        controller.notifyListeners();
+        await tester.pump();
+        await openVariantDialog(tester, rename: rename);
+        final Finder field = variantNameField();
+        final TextField textField = tester.widget<TextField>(field);
+        final TextStyle style = textField.style!;
+        await tester.enterText(field, 'W' * 40);
+        await tester.pump();
+        final TextPainter painter = TextPainter(
+          text: TextSpan(text: 'W' * 40, style: style),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final Rect fieldRect = tester.getRect(field);
+        final Rect clearRect = tester.getRect(
+          find.byTooltip('Clear variant name'),
+        );
+        final Rect dialogRect = tester.getRect(find.byType(AlertDialog));
+
+        expect(style.fontFamily, 'JetBrains Mono');
+        expect(fieldRect.width, 475);
+        tester
+            .state<EditableTextState>(
+              find.descendant(of: field, matching: find.byType(EditableText)),
+            )
+            .bringIntoView(const TextPosition(offset: 40));
+        await tester.pump();
+        final ScrollableState scrollable = tester.state<ScrollableState>(
+          find.descendant(of: field, matching: find.byType(Scrollable)),
+        );
+        expect(scrollable.position.maxScrollExtent, 0);
+        expect(textField.controller!.text, 'W' * 40);
+        expect(
+          textField.controller!.selection,
+          const TextSelection.collapsed(offset: 40),
+        );
+        expect(painter.width, lessThanOrEqualTo(fieldRect.width));
+        expect(clearRect.left, greaterThanOrEqualTo(fieldRect.right));
+        expect(dialogRect.contains(clearRect.center), isTrue);
+        expect(find.text('Cancel'), findsOneWidget);
+        expect(find.text(rename ? 'Rename' : 'Create'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets('Delete confirmation uses Program Variant title', (
+    WidgetTester tester,
+  ) async {
+    final (Lesson, Project, Project) prepared = await prepareLessonWithVariant(
+      tester,
+      'c01_p219_a_delete_dialog_title',
+    );
+    controller
+      ..availableProjects = <Project>[prepared.$2, prepared.$3]
+      ..selectedProject = prepared.$3;
+    await pumpPage(tester);
+    await tester.tap(deleteVariantAction());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Program Variant'), findsOneWidget);
+    expect(find.text('Delete Variant?'), findsNothing);
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('Delete Variant'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('UI-08 validation feedback remains selectable and on-screen', (

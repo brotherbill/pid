@@ -282,7 +282,7 @@ void main() {
     await tester.tap(find.byTooltip('Clear variant name'));
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
-    expect(find.text('Rename Variant'), findsOneWidget);
+    expect(find.text('Rename Program Variant'), findsOneWidget);
     expect(controller.variantRenameCalls, 0);
   });
 

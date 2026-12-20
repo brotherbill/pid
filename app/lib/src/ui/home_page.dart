@@ -807,7 +807,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('Delete Variant?'),
+        title: const Text('Delete Program Variant'),
         content: SelectableText(
           'Permanently delete variant "${project.name}"?\n'
           'The Original and sibling variants will not be affected.',
@@ -2103,6 +2103,8 @@ class _VariantNameDialog extends StatefulWidget {
 }
 
 class _VariantNameDialogState extends State<_VariantNameDialog> {
+  static const double contentWidth = 545;
+
   late final TextEditingController _controller = TextEditingController(
     text: widget.initialName,
   );
@@ -2128,7 +2130,7 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
             : 'Rename Program Variant',
       ),
       content: SizedBox(
-        width: 744,
+        width: contentWidth,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2148,10 +2150,13 @@ class _VariantNameDialogState extends State<_VariantNameDialog> {
             ],
             Row(
               children: <Widget>[
-                Expanded(
+                SizedBox(
+                  width: 475,
                   child: TextField(
                     controller: _controller,
                     autofocus: true,
+                    style: Theme.of(context).textTheme.bodyLarge
+                        ?.copyWith(fontFamily: 'JetBrains Mono'),
                     inputFormatters: maximumLength == null
                         ? null
                         : <TextInputFormatter>[
