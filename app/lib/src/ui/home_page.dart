@@ -1952,13 +1952,14 @@ class _VariantActions extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          IconButton(
-            tooltip: 'New Program Variant\nbased on $selectedSource',
-            constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-            padding: EdgeInsets.zero,
-            onPressed: controller.canCreateVariant ? onCreate : null,
-            icon: const Icon(Icons.add),
-          ),
+          if (selected != null)
+            IconButton(
+              tooltip: 'New Program Variant\nbased on $selectedSource',
+              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+              padding: EdgeInsets.zero,
+              onPressed: controller.canCreateVariant ? onCreate : null,
+              icon: const Icon(Icons.add),
+            ),
           if (selected != null && !selected.isOriginal) ...<Widget>[
             IconButton(
               tooltip: 'Rename Program Variant',
@@ -1975,10 +1976,9 @@ class _VariantActions extends StatelessWidget {
               icon: const Icon(Icons.delete_outline),
             ),
           ],
-          if (selected == null || selected.isOriginal)
+          if (selected != null && selected.isOriginal)
             IconButton(
-              tooltip:
-                  'Delete Program Variant\nDelete ${selected?.isOriginal == true ? 'Original' : 'No project selected'}',
+              tooltip: 'Delete Program Variant\nDelete Original',
               constraints: const BoxConstraints.tightFor(width: 40, height: 40),
               padding: EdgeInsets.zero,
               onPressed: null,

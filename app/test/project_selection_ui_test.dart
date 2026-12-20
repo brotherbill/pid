@@ -359,6 +359,30 @@ void main() {
     matching: find.byType(TextField),
   );
 
+  Finder newVariantAction() => find.byWidgetPredicate(
+    (Widget widget) =>
+        widget is IconButton &&
+        (widget.tooltip?.startsWith('New Program Variant\nbased on ') ?? false),
+    description: 'New Program Variant action',
+  );
+
+  Finder deleteVariantAction() => find.byWidgetPredicate(
+    (Widget widget) =>
+        widget is IconButton &&
+        (widget.tooltip?.startsWith('Delete Program Variant\nDelete ') ??
+            false),
+    description: 'Delete Program Variant action',
+  );
+
+  (int, int) variantActionCounts() => (
+    newVariantAction().evaluate().length,
+    deleteVariantAction().evaluate().length,
+  );
+
+  void expectVariantActionCounts(int count) {
+    expect(variantActionCounts(), (count, count));
+  }
+
   Future<void> openVariantDialog(
     WidgetTester tester, {
     bool rename = false,
@@ -1295,6 +1319,188 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets(
+    'RIGHT-PANE-A PiD Lessons hides New and Delete without a selection',
+    (WidgetTester tester) async {
+      final Project selected = projects(1).single;
+      controller
+        ..availableLessons = lessons(1)
+        ..selectedLesson = controller.availableLessons.first
+        ..availableProjects = <Project>[selected]
+        ..selectedProject = null;
+      await pumpPage(tester);
+
+      expectVariantActionCounts(0);
+    },
+  );
+
+  testWidgets(
+    'RIGHT-PANE-B selected PiD project retains action eligibility and callbacks',
+    (WidgetTester tester) async {
+      final (Lesson, Project, Project) prepared =
+          await prepareLessonWithVariant(
+            tester,
+            'c01_p200_a_right_pane_pid_selected',
+          );
+      await pumpPage(tester);
+
+      expect(
+        tester.widget<IconButton>(newVariantAction()).onPressed,
+        isNotNull,
+      );
+      expect(
+        tester.widget<IconButton>(deleteVariantAction()).onPressed,
+        isNull,
+      );
+
+      controller.selectedProject = prepared.$3;
+      controller.notifyListeners();
+      await tester.pump();
+      final Finder delete = deleteVariantAction();
+      expect(tester.widget<IconButton>(delete).onPressed, isNotNull);
+
+      await tester.tap(newVariantAction());
+      await tester.pumpAndSettle();
+      expect(find.text('New Program Variant'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Variant?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'RIGHT-PANE-C My Lessons hides New and Delete without a selection',
+    (WidgetTester tester) async {
+      final CustomLesson lesson = (await tester.runAsync(
+        () => controller.customLessons.createLesson(
+          'Right pane custom',
+          'Original',
+        ),
+      ))!;
+      controller
+        ..tab = LessonTab.myLessons
+        ..availableCustomLessons = <CustomLesson>[lesson]
+        ..selectedCustomLesson = lesson
+        ..availableCustomProjects = lesson.projects
+        ..selectedCustomProject = null;
+      await pumpPage(tester);
+
+      expectVariantActionCounts(0);
+    },
+  );
+
+  testWidgets(
+    'RIGHT-PANE-D selected My Lessons project retains actions and callbacks',
+    (WidgetTester tester) async {
+      final CustomLesson lesson = (await tester.runAsync(
+        () => controller.customLessons.createLesson(
+          'Right pane custom selected',
+          'Original',
+        ),
+      ))!;
+      final Project variant = (await tester.runAsync(
+        () => controller.customLessons.createVariant(
+          lesson.projects.single,
+          'Experiment',
+        ),
+      ))!;
+      final List<Project> discovered = (await tester.runAsync(
+        () => controller.customLessons.discoverProjects(lesson),
+      ))!;
+      controller
+        ..tab = LessonTab.myLessons
+        ..availableCustomLessons = <CustomLesson>[lesson]
+        ..selectedCustomLesson = lesson
+        ..availableCustomProjects = discovered
+        ..selectedCustomProject = variant;
+      await pumpPage(tester);
+
+      expect(
+        tester.widget<IconButton>(newVariantAction()).onPressed,
+        isNotNull,
+      );
+      final Finder delete = deleteVariantAction();
+      expect(tester.widget<IconButton>(delete).onPressed, isNotNull);
+
+      await tester.tap(newVariantAction());
+      await tester.pumpAndSettle();
+      expect(find.text('New Program Variant'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Variant?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'RIGHT-PANE-E action visibility tracks selection and lesson transitions',
+    (WidgetTester tester) async {
+      final (Lesson, Lesson) lessonPair = (await tester.runAsync(() async {
+        final Lesson first = await fixture.addLesson(
+          'c01_p201_a_right_pane_transition_one',
+        );
+        final Lesson second = await fixture.addLesson(
+          'c01_p202_a_right_pane_transition_two',
+        );
+        return (first, second);
+      }))!;
+      final Lesson first = lessonPair.$1;
+      final Lesson second = lessonPair.$2;
+      final Project original = (await tester.runAsync(
+        () => controller.projects.ensureDefinitiveSandbox(first),
+      ))!;
+      controller
+        ..availableLessons = <Lesson>[first, second]
+        ..selectedLesson = first
+        ..availableProjects = <Project>[original]
+        ..selectedProject = original;
+      await pumpPage(tester);
+      final List<(int, int)> observed = <(int, int)>[variantActionCounts()];
+
+      controller.selectedProject = null;
+      controller.notifyListeners();
+      await tester.pump();
+      observed.add(variantActionCounts());
+
+      await controller.selectProject(original);
+      await tester.pump();
+      observed.add(variantActionCounts());
+
+      final Completer<void> load = Completer<void>();
+      controller.lessonLoads[second.id] = load;
+      final Future<void> changingLesson = controller.selectLesson(second);
+      await tester.pump();
+      observed.add(variantActionCounts());
+
+      load.complete();
+      await changingLesson;
+      await tester.pump();
+      observed.add(variantActionCounts());
+
+      await controller.selectProject(controller.availableProjects.single);
+      await tester.pump();
+      observed.add(variantActionCounts());
+
+      expect(observed, <(int, int)>[
+        (1, 1),
+        (0, 0),
+        (1, 1),
+        (0, 0),
+        (0, 0),
+        (1, 1),
+      ]);
+    },
+  );
 
   testWidgets('NAME-01..18 filters ordinary typing using the ASCII contract', (
     WidgetTester tester,
