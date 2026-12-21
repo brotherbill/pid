@@ -135,6 +135,26 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           const SizedBox(height: 20),
                         ],
+                        if (controller.status != null) ...<Widget>[
+                          Material(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.secondaryContainer,
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: SelectableText(
+                                controller.status!,
+                                style: TextStyle(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSecondaryContainer,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                        ],
                         _SettingsSection(
                           title: 'Appearance',
                           subtitle:
@@ -236,6 +256,20 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
+                        const SizedBox(height: 24),
+                        _SettingsSection(
+                          title: 'Factory Fresh Reset',
+                          subtitle: 'Development Only',
+                          child: OutlinedButton.icon(
+                            key: const Key('factory-fresh-reset-button'),
+                            onPressed: controller.settingsBusy ||
+                                    !controller.canFactoryFreshReset
+                                ? null
+                                : () => _confirmFactoryFreshReset(context),
+                            icon: const Icon(Icons.warning_amber),
+                            label: const Text('Factory Fresh Reset'),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -245,6 +279,96 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _confirmFactoryFreshReset(BuildContext context) async {
+    final bool confirmed = await showDialog<bool>(
+          context: context,
+          barrierDismissible: true,
+          builder: (BuildContext context) =>
+              const _FactoryFreshResetDialog(),
+        ) ??
+        false;
+    if (confirmed) {
+      await controller.factoryFreshReset();
+    }
+  }
+}
+
+class _FactoryFreshResetDialog extends StatefulWidget {
+  const _FactoryFreshResetDialog();
+
+  @override
+  State<_FactoryFreshResetDialog> createState() =>
+      _FactoryFreshResetDialogState();
+}
+
+class _FactoryFreshResetDialogState extends State<_FactoryFreshResetDialog> {
+  static const String confirmation = 'Factory Fresh Reset';
+
+  late final TextEditingController _controller = TextEditingController();
+
+  bool get _confirmed => _controller.text == confirmation;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Row(
+        children: <Widget>[
+          const Expanded(child: Text('Factory Fresh Reset')),
+          IconButton(
+            tooltip: 'Close Factory Fresh Reset',
+            onPressed: () => Navigator.pop(context, false),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text('Development Only'),
+            const SizedBox(height: 16),
+            const Text(
+              'Factory Fresh Reset permanently deletes your custom PiD work\n'
+              'and restores your settings to their original defaults.\n'
+              'This operation cannot be undone.',
+            ),
+            const SizedBox(height: 20),
+            const Text('To confirm, type exactly:\nFactory Fresh Reset'),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('factory-fresh-reset-confirmation'),
+              controller: _controller,
+              autofocus: true,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Confirmation',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _confirmed ? () => Navigator.pop(context, true) : null,
+          child: const Text('Factory Fresh Reset'),
+        ),
+      ],
     );
   }
 }

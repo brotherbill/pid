@@ -178,6 +178,46 @@ class CustomLessonStore {
     return List<Project>.unmodifiable(projects);
   }
 
+  Future<List<Project>> validateFactoryFreshResetOwnership() async {
+    final List<Project> projects = <Project>[];
+    final FileSystemEntityType customType = await FileSystemEntity.type(
+      customDirectory.path,
+      followLinks: false,
+    );
+    if (customType == FileSystemEntityType.notFound) {
+      return projects;
+    }
+    if (customType == FileSystemEntityType.link ||
+        customType != FileSystemEntityType.directory) {
+      throw PidException(
+        'Factory Fresh Reset found unsafe My Lessons storage.',
+        customDirectory.path,
+      );
+    }
+    await _rejectLinksInPath(customDirectory);
+    await for (final FileSystemEntity entity in customDirectory.list(
+      followLinks: false,
+    )) {
+      final String name = p.basename(entity.path);
+      if (entity is Link || entity is! Directory) {
+        throw PidException(
+          'Factory Fresh Reset found an unknown My Lessons entry.',
+          entity.path,
+        );
+      }
+      if (name.startsWith('.pid-')) {
+        throw PidException(
+          'My Lessons contains pending or recovery data.',
+          entity.path,
+        );
+      }
+      final CustomLesson lesson = await _readLesson(entity);
+      await _validatedLessonDirectory(lesson);
+      projects.addAll(lesson.projects);
+    }
+    return projects;
+  }
+
   Future<String> nextVariantPrefix(Project selected) async {
     _validateId(selected.originLessonId);
     final CustomLesson lesson = await _lessonForProject(selected);

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/pid_exception.dart';
 import 'custom_lesson_store.dart';
+import 'factory_fresh_reset.dart';
 import 'lesson_repository.dart';
 import 'models.dart';
 import 'project_store.dart';
@@ -23,6 +24,7 @@ class PidController extends ChangeNotifier {
     required this.projects,
     required this.customLessons,
     required this.vsCode,
+    this.factoryFreshResetCoordinator,
     String? executablePath,
   }) : executablePath = executablePath ?? Platform.resolvedExecutable;
 
@@ -42,6 +44,7 @@ class PidController extends ChangeNotifier {
   final ProjectStore projects;
   final CustomLessonStore customLessons;
   final VsCodeIntegration vsCode;
+  final FactoryFreshResetCoordinator? factoryFreshResetCoordinator;
   final String executablePath;
 
   LessonTab tab = LessonTab.pidLessons;
@@ -148,6 +151,7 @@ class PidController extends ChangeNotifier {
   String get settingsFilePath => settings is FileSettingsRepository
       ? (settings as FileSettingsRepository).file.path
       : 'Unavailable for this settings provider';
+  bool get canFactoryFreshReset => _factoryFreshResetCoordinator != null;
 
   bool get isRestoringOriginal =>
       _restoreState == _RestoreWorkflowState.restoring;
@@ -209,6 +213,11 @@ class PidController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final FactoryFreshResetCoordinator? resetCoordinator =
+          _factoryFreshResetCoordinator;
+      if (resetCoordinator != null) {
+        await resetCoordinator.recoverInterruptedReset();
+      }
       chapter = await settings.loadSelectedChapter();
       customLessonSort = await settings.loadCustomLessonSort();
       customProjectSort = await settings.loadCustomProjectSort();
@@ -606,6 +615,63 @@ class PidController extends ChangeNotifier {
       settingsBusy = false;
       notifyListeners();
     }
+  }
+
+  Future<bool> factoryFreshReset() async {
+    final FactoryFreshResetCoordinator? resetCoordinator =
+        _factoryFreshResetCoordinator;
+    if (resetCoordinator == null || busy || settingsBusy) {
+      return false;
+    }
+    busy = true;
+    settingsBusy = true;
+    error = null;
+    status = null;
+    notifyListeners();
+    try {
+      await resetCoordinator.reset();
+      chapter = '01';
+      chapterTitle = '';
+      customLessonSort = CustomLessonSort.name;
+      customProjectSort = CustomLessonSort.name;
+      pidTheme = PidTheme.sun;
+      showOriginalEditingReminder = true;
+      tab = LessonTab.pidLessons;
+      filter = '';
+      projectFilter = '';
+      customFilter = '';
+      availableCustomLessons = <CustomLesson>[];
+      availableCustomProjects = <Project>[];
+      selectedCustomLesson = null;
+      selectedCustomProject = null;
+      _customLessonsLoaded = false;
+      _projectCache.clear();
+      await _loadChapter();
+      status = 'PiD has been restored to Factory Fresh.';
+      return true;
+    } catch (caught) {
+      _setFailure(caught);
+      return false;
+    } finally {
+      settingsBusy = false;
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  FactoryFreshResetCoordinator? get _factoryFreshResetCoordinator {
+    final FactoryFreshResetCoordinator? supplied = factoryFreshResetCoordinator;
+    if (supplied != null) {
+      return supplied;
+    }
+    if (settings is! FileSettingsRepository) {
+      return null;
+    }
+    return FactoryFreshResetCoordinator(
+      projects: projects,
+      customLessons: customLessons,
+      settings: settings as FileSettingsRepository,
+    );
   }
 
   Future<void> _launchSelectedCustomProject() async {

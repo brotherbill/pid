@@ -707,4 +707,175 @@ void main() {
 
     expect(copied?.text, displayed);
   });
+
+  Future<void> openFactoryFreshDialog(WidgetTester tester) async {
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('factory-fresh-reset-button')),
+      300,
+      scrollable: find.byKey(const Key('settings-scroll-view')),
+    );
+    await tester.tap(find.byKey(const Key('factory-fresh-reset-button')));
+    await tester.pumpAndSettle();
+  }
+
+  Finder resetAction() =>
+      find.widgetWithText(FilledButton, 'Factory Fresh Reset');
+
+  testWidgets('RESET-01 Settings labels Factory Fresh Reset Development Only', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('factory-fresh-reset-button')),
+      300,
+      scrollable: find.byKey(const Key('settings-scroll-view')),
+    );
+    expect(find.text('Factory Fresh Reset'), findsNWidgets(2));
+    expect(find.text('Development Only'), findsOneWidget);
+  });
+
+  testWidgets('RESET-02 empty confirmation disables reset', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+    await openFactoryFreshDialog(tester);
+
+    expect(
+      tester.widget<FilledButton>(resetAction()).onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('RESET-03 exact phrase enables reset', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+    await openFactoryFreshDialog(tester);
+
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.pump();
+
+    expect(
+      tester.widget<FilledButton>(resetAction()).onPressed,
+      isNotNull,
+    );
+    expect(await harness.settingsFile.exists(), isFalse);
+  });
+
+  testWidgets('RESET-04 invalid phrase or edits disable reset', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+    await openFactoryFreshDialog(tester);
+    for (final String invalid in <String>[
+      'factory Fresh Reset',
+      'Factory Fresh Reset ',
+      'Factory  Fresh Reset',
+      'Factory Fresh',
+    ]) {
+      await tester.enterText(
+        find.byKey(const Key('factory-fresh-reset-confirmation')),
+        invalid,
+      );
+      await tester.pump();
+      expect(
+        tester.widget<FilledButton>(resetAction()).onPressed,
+        isNull,
+      );
+    }
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset!',
+    );
+    await tester.pump();
+    expect(
+      tester.widget<FilledButton>(resetAction()).onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('RESET-05 exact phrase paste is accepted', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+    await openFactoryFreshDialog(tester);
+
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.pump();
+
+    expect(
+      tester.widget<FilledButton>(resetAction()).onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('reset begins only after the enabled action is activated', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(tester);
+    await openSettings(tester);
+    await openFactoryFreshDialog(tester);
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.pump();
+    expect(await harness.settingsFile.exists(), isFalse);
+
+    await tester.tap(resetAction());
+    await tester.pumpAndSettle();
+
+    expect(await harness.settingsFile.exists(), isTrue);
+    expect(harness.controller.chapter, '01');
+    expect(harness.controller.pidTheme, PidTheme.sun);
+    expect(harness.controller.showOriginalEditingReminder, isTrue);
+  });
+
+  testWidgets('RESET-06 Cancel Escape and route dismissal do not mutate', (
+    WidgetTester tester,
+  ) async {
+    final File original = harness.settingsFile;
+    await original.parent.create(recursive: true);
+    await original.writeAsString(
+      jsonEncode(<String, Object?>{'pidTheme': 'moon'}),
+    );
+    await pumpApp(tester);
+    await openSettings(tester);
+
+    await openFactoryFreshDialog(tester);
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(await original.readAsString(), contains('moon'));
+
+    await openFactoryFreshDialog(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(await original.readAsString(), contains('moon'));
+
+    await openFactoryFreshDialog(tester);
+    await tester.tap(find.byTooltip('Close Factory Fresh Reset'));
+    await tester.pumpAndSettle();
+    expect(await original.readAsString(), contains('moon'));
+  });
 }

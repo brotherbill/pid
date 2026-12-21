@@ -104,6 +104,27 @@ class ProjectSequenceStore {
     }
   }
 
+  Future<void> validateFactoryFreshResetState() async {
+    final _SequenceState state = await _readState();
+    if (state.pending != null) {
+      throw PidException(
+        'Program Variant creation is pending recovery.',
+        directory.path,
+      );
+    }
+    final String prefix = '.pid-tmp-project-';
+    await for (final FileSystemEntity entity in directory.list(
+      followLinks: false,
+    )) {
+      if (p.basename(entity.path).startsWith(prefix)) {
+        throw PidException(
+          'Program Variant staging must be recovered before reset.',
+          entity.path,
+        );
+      }
+    }
+  }
+
   Future<T> createNext<T>({
     required String Function() createProjectId,
     required void Function(String id) validateProjectId,

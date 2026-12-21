@@ -118,6 +118,153 @@ class ProjectStore {
         : null;
   }
 
+  Future<List<Project>> validateFactoryFreshResetOwnership() async {
+    final List<Project> resetProjects = <Project>[];
+    if (!await devDirectory.exists()) {
+      return resetProjects;
+    }
+    if (await FileSystemEntity.type(devDirectory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw PidException(
+        'Developer storage is not a directory.',
+        devDirectory.path,
+      );
+    }
+    await for (final FileSystemEntity entity in devDirectory.list(
+      followLinks: false,
+    )) {
+      final String name = p.basename(entity.path);
+      if (entity is File && name == '.gitkeep') {
+        continue;
+      }
+      if (name == p.basename(customLessonResetDirectory.path) ||
+          name == '.pid-original-inventory' ||
+          name == '.pid-factory-fresh-reset.json' ||
+          name == '.pid-factory-fresh-reset.committed.json' ||
+          name.startsWith('.pid-factory-fresh-reset-transaction-')) {
+        continue;
+      }
+      if (entity is Link) {
+        throw PidException(
+          'Factory Fresh Reset found a filesystem link in Developer storage.',
+          entity.path,
+        );
+      }
+      if (name == p.basename(variantsDirectory.path)) {
+        resetProjects.addAll(await _validateVariantResetOwnership());
+        continue;
+      }
+      if (entity is! Directory) {
+        throw PidException(
+          'Factory Fresh Reset found an unrecognized Developer-storage entry.',
+          entity.path,
+        );
+      }
+      final File manifest = File(p.join(entity.path, manifestFileName));
+      if (!await manifest.exists()) {
+        throw PidException(
+          'Factory Fresh Reset cannot prove ownership of a Developer directory.',
+          entity.path,
+        );
+      }
+      final Project project = await _readProject(entity);
+      if (project.kind == ProjectKind.definitive) {
+        continue;
+      }
+      await _ensurePathContainedAndLinkFree(entity);
+      if (project.kind != ProjectKind.saved ||
+          p.basename(entity.path) != project.id) {
+        throw PidException(
+          'Factory Fresh Reset found invalid project ownership metadata.',
+          entity.path,
+        );
+      }
+      resetProjects.add(project);
+    }
+    return resetProjects;
+  }
+
+  Directory get customLessonResetDirectory =>
+      Directory(p.join(devDirectory.path, 'custom'));
+
+  Future<List<Project>> _validateVariantResetOwnership() async {
+    await _ensureStoragePathLinkFree(variantsDirectory);
+    final List<Project> projects = <Project>[];
+    if (!await variantsDirectory.exists()) {
+      return projects;
+    }
+    await for (final FileSystemEntity lessonEntity
+        in variantsDirectory.list(followLinks: false)) {
+      if (lessonEntity is! Directory || lessonEntity is Link) {
+        throw PidException(
+          'Factory Fresh Reset found unsafe variant storage.',
+          lessonEntity.path,
+        );
+      }
+      final String lessonId = p.basename(lessonEntity.path);
+      _validateProjectId(lessonId);
+      await _ensurePathContainedAndLinkFree(lessonEntity);
+      bool hasState = false;
+      bool hasLock = false;
+      await for (final FileSystemEntity entity
+          in lessonEntity.list(followLinks: false)) {
+        final String name = p.basename(entity.path);
+        if (entity is Link) {
+          throw PidException(
+            'Factory Fresh Reset found a link in variant storage.',
+            entity.path,
+          );
+        }
+        if (entity is File &&
+            name == ProjectSequenceStore.stateFileName) {
+          hasState = true;
+          continue;
+        }
+        if (entity is File && name == ProjectSequenceStore.lockFileName) {
+          hasLock = true;
+          continue;
+        }
+        if (entity is! Directory) {
+          throw PidException(
+            'Factory Fresh Reset found an unknown variant-storage entry.',
+            entity.path,
+          );
+        }
+        await _ensurePathContainedAndLinkFree(entity);
+        final Project project = await _readProject(entity);
+        if (project.kind != ProjectKind.saved ||
+            project.originLessonId != lessonId ||
+            project.isOriginal ||
+            project.id != p.basename(entity.path)) {
+          throw PidException(
+            'Factory Fresh Reset found invalid Program Variant metadata.',
+            entity.path,
+          );
+        }
+        projects.add(project);
+      }
+      if (!hasState && projects.isNotEmpty) {
+        throw PidException(
+          'Program Variant sequence metadata is missing.',
+          lessonEntity.path,
+        );
+      }
+      if (hasState) {
+        await ProjectSequenceStore(
+          lessonEntity,
+          lessonId: lessonId,
+        ).validateFactoryFreshResetState();
+      }
+      if (!hasState && !hasLock && projects.isEmpty) {
+        throw PidException(
+          'Factory Fresh Reset found empty or unknown variant storage.',
+          lessonEntity.path,
+        );
+      }
+    }
+    return projects;
+  }
+
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project stagedProject) prepareStagedProject,

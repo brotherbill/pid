@@ -106,6 +106,51 @@ class FileSettingsRepository implements SettingsRepository {
     'PiD could not save the PiD theme preference.',
   );
 
+  Future<void> writeFactoryFreshDefaults() async {
+    await file.parent.create(recursive: true);
+    final File temporary = File('${file.path}.tmp');
+    try {
+      if (await temporary.exists()) {
+        await temporary.delete();
+      }
+      await temporary.writeAsString(
+        '${const JsonEncoder.withIndent('  ').convert(factoryFreshDefaults)}\n',
+        flush: true,
+      );
+      await temporary.rename(file.path);
+    } catch (error) {
+      if (await temporary.exists()) {
+        await temporary.delete();
+      }
+      throw PidException(
+        'PiD could not restore Factory Fresh Settings.',
+        error.toString(),
+      );
+    }
+  }
+
+  Future<bool> containsFactoryFreshDefaults() async {
+    if (!await file.exists()) {
+      return false;
+    }
+    final Object? decoded = jsonDecode(await file.readAsString());
+    if (decoded is! Map<String, Object?>) {
+      return false;
+    }
+    return factoryFreshDefaults.entries.every(
+      (MapEntry<String, Object?> entry) => decoded[entry.key] == entry.value,
+    ) &&
+        decoded.length == factoryFreshDefaults.length;
+  }
+
+  static const Map<String, Object?> factoryFreshDefaults = <String, Object?>{
+    'selectedChapter': '01',
+    'customLessonSort': 'name',
+    'customProjectSort': 'name',
+    'showOriginalEditingReminder': true,
+    'pidTheme': 'sun',
+  };
+
   CustomLessonSort _sortFromSettings(
     Map<String, Object?> settings,
     String key,
