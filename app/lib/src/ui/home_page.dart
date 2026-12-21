@@ -330,6 +330,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ],
         ),
         actions: <Widget>[
+          if (controller.completedOriginalInventoryChapter != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(
+                  'c${controller.completedOriginalInventoryChapter} is cached.',
+                ),
+              ),
+            ),
           IconButton(
             tooltip: 'Refresh tool detection',
             onPressed: controller.busy ? null : controller.refreshToolsFromUser,
