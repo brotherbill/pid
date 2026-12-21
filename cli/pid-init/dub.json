@@ -1,0 +1,27 @@
+{
+  "name": "pid-init",
+  "description": "Initializes missing PiD-managed infrastructure.",
+  "dependencies": {
+    "pid-common": {
+      "path": "../common"
+    }
+  },
+  "targetType": "executable",
+  "sourcePaths": ["source"],
+  "mainSourceFile": "source/app.d",
+  "configurations": [
+    {
+      "name": "application",
+      "targetType": "executable",
+      "sourcePaths": ["source"],
+      "mainSourceFile": "source/app.d"
+    },
+    {
+      "name": "unittest",
+      "targetType": "executable",
+      "sourcePaths": ["source", "tests"],
+      "mainSourceFile": "tests/pid_init_acceptance.d",
+      "buildOptions": ["unittests"]
+    }
+  ]
+}

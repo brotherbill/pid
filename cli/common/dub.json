@@ -1,0 +1,6 @@
+{
+  "name": "pid-common",
+  "description": "Shared PiD CLI state contracts.",
+  "targetType": "library",
+  "sourcePaths": ["source"]
+}
