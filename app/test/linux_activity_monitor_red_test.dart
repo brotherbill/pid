@@ -342,6 +342,7 @@ void _appendRelPair<T>(Map<int, List<T>> responses, int pid, T first, T last) {
 _RelMonitorHarness _relMonitorHarness(
   List<List<_RelProcessEvidence>> scans, {
   void Function(String operation, int occurrence)? onOperation,
+  int? screeningConcurrency,
 }) {
   final Map<int, List<String?>> statResponses = <int, List<String?>>{};
   final Map<int, List<String?>> statusResponses = <int, List<String?>>{};
@@ -410,6 +411,7 @@ _RelMonitorHarness _relMonitorHarness(
     procReader: reader,
     processInspector: inspector,
     resolveDirectory: (String path) async => path,
+    screeningConcurrency: screeningConcurrency,
   );
   return _RelMonitorHarness(monitor, reader, inspector);
 }
@@ -1666,6 +1668,398 @@ void main() {
           .inspect(project),
       ProjectActivityState.inactive,
     );
+  });
+
+  test('PERF-01: screening avoids full inspection of unrelated PIDs', () async {
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      stats: <int, String?>{
+        1: _statRecord(1, 'unrelated', 'S', 1),
+        123: _statRecord(123, 'original', 'S', 42),
+      },
+      exes: <int, String?>{
+        1: '/usr/bin/unrelated',
+        123: projectExecutable(project),
+      },
+      cmdlines: <int, String?>{
+        123: '${project.name}\u0000',
+      },
+      cwds: const <int, String?>{
+        123: '/tmp',
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[1, 123]],
+      ),
+      resolveDirectory: (String path) async => path,
+      screeningConcurrency: 8,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+    expect(
+      proc.operations.where((String operation) => operation.endsWith(':1')),
+      <String>['stat:1', 'exe:1'],
+    );
+    expect(
+      proc.operations.where(
+        (String operation) => operation.endsWith(':123'),
+      ),
+      <String>[
+        'stat:123',
+        'exe:123',
+        'cmdline:123',
+        'cwd:123',
+        'exe:123',
+        'cmdline:123',
+        'cwd:123',
+        'stat:123',
+      ],
+    );
+  });
+
+  test('PERF-02: screening ignores inaccessible unrelated PIDs', () async {
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      stats: <int, String?>{
+        1: _statRecord(1, 'unrelated', 'S', 1),
+      },
+      onOperation: (String operation, int occurrence) {
+        if (operation == 'exe:1') {
+          throw const FileSystemException('Permission denied');
+        }
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[1]],
+      ),
+      resolveDirectory: (String path) async => path,
+      screeningConcurrency: 8,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
+    expect(proc.operations, <String>['stat:1', 'exe:1']);
+  });
+
+  test('PERF-03: optimized second check prevents publication', () async {
+    final RepositoryFixture fixture = await RepositoryFixture.create();
+    try {
+      final Lesson lesson = await fixture.addLesson(
+        'c01_p001_a_optimized_second_check',
+      );
+      final Project target = await ProjectStore(
+        fixture.path,
+      ).ensureDefinitiveSandbox(lesson);
+      final String stat = _statRecord(123, 'worker', 'S', 42);
+      final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: <String?>[stat, stat, stat],
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[
+            '/usr/bin/unrelated',
+            projectExecutable(target),
+            projectExecutable(target),
+          ],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '${target.name}\u0000'),
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '/tmp'),
+        },
+      );
+      final ScriptedProcessInspector inspector = ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      );
+      final ProjectStore store = ProjectStore(
+        fixture.path,
+        activityMonitor: LinuxProjectActivityMonitor(
+          procReader: proc,
+          processInspector: inspector,
+          resolveDirectory: (String path) async => path,
+          screeningConcurrency: 8,
+        ),
+      );
+      await target.sourceFile.writeAsString('preserve between checks\n');
+
+      await expectLater(
+        store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {},
+        ),
+        throwsA(
+          isA<RestoreException>().having(
+            (RestoreException error) => error.sandboxUnchanged,
+            'sandboxUnchanged',
+            isTrue,
+          ),
+        ),
+      );
+
+      expect(
+        await target.sourceFile.readAsString(),
+        'preserve between checks\n',
+      );
+      expect(inspector.operations, <String>['listPids', 'listPids']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test('PERF-04: optimized retained PID becoming unreadable is Unknown', () async {
+    final _RelProcessEvidence root = relProcess(
+      pid: 101,
+      executable: projectExecutable(project),
+    );
+    final _RelProcessEvidence childBefore = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelProcessEvidence childAfter = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[root, childBefore],
+        <_RelProcessEvidence>[childAfter],
+      ],
+      onOperation: (String operation, int occurrence) {
+        if (operation == 'exe:202' && occurrence >= 3) {
+          throw const FileSystemException('Permission denied');
+        }
+      },
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
+    expect(await harness.monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('PERF-05: optimized retained PID reuse is Unknown', () async {
+    final String executable = projectExecutable(project);
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      statResponses: <int, List<String?>>{
+        123: <String?>[
+          _statRecord(123, 'original', 'S', 42),
+          _statRecord(123, 'original', 'S', 42),
+          _statRecord(123, 'other', 'S', 99),
+          _statRecord(123, 'other', 'S', 99),
+        ],
+      },
+      exeResponses: <int, List<String?>>{
+        123: <String?>[
+          executable,
+          executable,
+          '/usr/bin/unrelated',
+          '/usr/bin/unrelated',
+        ],
+      },
+      cmdlineResponses: <int, List<String?>>{
+        123: <String?>[
+          '${project.name}\u0000',
+          '${project.name}\u0000',
+          'unrelated\u0000',
+          'unrelated\u0000',
+        ],
+      },
+      cwdResponses: <int, List<String?>>{
+        123: <String?>['/tmp', '/tmp', '/tmp', '/tmp'],
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
+      screeningConcurrency: 8,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('PERF-06: optimized debugger failure is Unknown', () async {
+    final _RelProcessEvidence root = relProcess(
+      pid: 101,
+      executable: projectExecutable(project),
+    );
+    final _RelProcessEvidence childBefore = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelProcessEvidence childAfter = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      state: 't',
+      startTime: 73,
+      tracerPid: 456,
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[root, childBefore],
+        <_RelProcessEvidence>[childAfter],
+      ],
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
+    expect(await harness.monitor.inspect(project), ProjectActivityState.unknown);
+    expect(harness.monitor.latestDiagnostic?.code, 'DIAG-02');
+  });
+
+  test('PERF-07: optimized valid debugger remains Active', () async {
+    final _RelProcessEvidence stopped = relProcess(
+      pid: 123,
+      executable: projectExecutable(project),
+      state: 't',
+      tracerPid: 200,
+    );
+    final _RelProcessEvidence debugger = relProcess(
+      pid: 200,
+      executable: '/usr/bin/gdb',
+      commandName: 'gdb',
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[stopped, debugger],
+      ],
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
+  });
+
+  test('PERF-08: optimized parent away-and-back is Unknown', () async {
+    final _RelProcessEvidence root = relProcess(
+      pid: 101,
+      executable: projectExecutable(project),
+    );
+    final _RelProcessEvidence childBefore = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelProcessEvidence childAfter = relProcess(
+      pid: 202,
+      parentPid: 101,
+      finalParentPid: 999,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[root, childBefore],
+        <_RelProcessEvidence>[childAfter],
+      ],
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
+    expect(await harness.monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('PERF-09: optimized retained root executable change is Unknown', () async {
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'original', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: List<String?>.filled(4, stat),
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[
+            executable,
+            executable,
+            '/usr/bin/unrelated',
+            '/usr/bin/unrelated',
+          ],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: <String?>[
+            '${project.name}\u0000',
+            '${project.name}\u0000',
+            'unrelated\u0000',
+            'unrelated\u0000',
+          ],
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(4, '/tmp'),
+        },
+      ),
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
+      screeningConcurrency: 8,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('PERF-10: optimized self-tracer is Unknown', () async {
+    final _RelProcessEvidence root = relProcess(
+      pid: 101,
+      executable: projectExecutable(project),
+    );
+    final _RelProcessEvidence childBefore = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      startTime: 73,
+    );
+    final _RelProcessEvidence childAfter = relProcess(
+      pid: 202,
+      parentPid: 101,
+      executable: '/usr/bin/child-worker',
+      state: 't',
+      startTime: 73,
+      tracerPid: 202,
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[root, childBefore],
+        <_RelProcessEvidence>[childAfter],
+      ],
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
+    expect(await harness.monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('PERF-11: optimized valid tracer remains Active', () async {
+    final _RelProcessEvidence stopped = relProcess(
+      pid: 123,
+      executable: projectExecutable(project),
+      state: 't',
+      tracerPid: 200,
+    );
+    final _RelProcessEvidence debugger = relProcess(
+      pid: 200,
+      executable: '/usr/bin/gdb',
+      commandName: 'gdb',
+    );
+    final _RelMonitorHarness harness = _relMonitorHarness(
+      <List<_RelProcessEvidence>>[
+        <_RelProcessEvidence>[stopped, debugger],
+      ],
+      screeningConcurrency: 8,
+    );
+
+    expect(await harness.monitor.inspect(project), ProjectActivityState.active);
   });
 
   test('SAFE-07A: inaccessible unrelated PIDs do not prevent Inactive', () async {
@@ -3200,6 +3594,7 @@ void main() {
           <_RelProcessEvidence>[childBeforeExit, parent],
           <_RelProcessEvidence>[childAfterExit],
         ],
+        screeningConcurrency: 8,
       );
 
       expect(
@@ -3566,6 +3961,7 @@ void main() {
         <_RelProcessEvidence>[descendant, debugger, root],
         <_RelProcessEvidence>[descendant, debugger],
       ],
+      screeningConcurrency: 8,
     );
 
     expect(await harness.monitor.inspect(project), ProjectActivityState.active);

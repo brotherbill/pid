@@ -287,31 +287,42 @@ class LinuxProcProcessInspector {
     }
   }
 
-  Future<LinuxProcessSnapshot> inspect(int pid) async {
+  Future<LinuxProcessSnapshot> inspect(
+    int pid, {
+    LinuxProcStatRecord? initialStat,
+    String? initialExecutable,
+  }) async {
     const LinuxProcStatParser parser = LinuxProcStatParser();
-    final String? firstStat = await reader.readStat(pid);
-    final LinuxProcStatRecord? first = firstStat == null
-        ? null
-        : parser.parse(firstStat, expectedPid: pid);
-    if (firstStat == null) {
-      throw LinuxProcInspectionException(
-        pid,
-        'process disappeared before stat',
-        kind: LinuxProcInspectionFailureKind.processDisappeared,
-      );
-    }
-    if (first == null) {
-      throw LinuxProcInspectionException(
-        pid,
-        'malformed stat',
-        kind: LinuxProcInspectionFailureKind.malformedRecord,
-      );
+    final LinuxProcStatRecord first;
+    if (initialStat != null) {
+      first = initialStat;
+    } else {
+      final String? firstStat = await reader.readStat(pid);
+      final LinuxProcStatRecord? parsed = firstStat == null
+          ? null
+          : parser.parse(firstStat, expectedPid: pid);
+      if (firstStat == null) {
+        throw LinuxProcInspectionException(
+          pid,
+          'process disappeared before stat',
+          kind: LinuxProcInspectionFailureKind.processDisappeared,
+        );
+      }
+      if (parsed == null) {
+        throw LinuxProcInspectionException(
+          pid,
+          'malformed stat',
+          kind: LinuxProcInspectionFailureKind.malformedRecord,
+        );
+      }
+      first = parsed;
     }
     final bool firstStopped = _isStopped(first.state);
     final _TracerPidObservation? firstTracer = firstStopped
         ? await _readTracerPid(pid)
         : null;
-    final String? executable = await reader.readExe(pid);
+    final String? executable =
+        initialExecutable ?? await reader.readExe(pid);
     final String? cmdline;
     final String? cwd;
     try {
@@ -484,21 +495,40 @@ class _ProjectLineageState {
       <_LinuxProcessIdentity, int>{};
 }
 
+class _LinuxProcessScreen {
+  const _LinuxProcessScreen({
+    required this.pid,
+    this.stat,
+    this.executable,
+    this.failure,
+  });
+
+  final int pid;
+  final LinuxProcStatRecord? stat;
+  final String? executable;
+  final LinuxProcInspectionException? failure;
+}
+
 class LinuxProjectActivityMonitor
     implements ProjectActivityMonitor, ProjectActivityDiagnosticSource {
   LinuxProjectActivityMonitor({
     ProcFilesystemReader? procReader,
     ProcessInspector? processInspector,
     Future<String> Function(String)? resolveDirectory,
+    int? screeningConcurrency,
   }) : _reader = procReader ?? LinuxProcFilesystemReader(),
        _processInspector = processInspector ?? LinuxProcFilesystemReader(),
        _resolveDirectory =
            resolveDirectory ??
-           ((String path) => Directory(path).resolveSymbolicLinks());
+           ((String path) => Directory(path).resolveSymbolicLinks()),
+       _screeningConcurrency =
+           screeningConcurrency ??
+           (procReader == null && processInspector == null ? 32 : 0);
 
   final ProcFilesystemReader _reader;
   final ProcessInspector _processInspector;
   final Future<String> Function(String) _resolveDirectory;
+  final int _screeningConcurrency;
   final Map<String, _ProjectLineageState> _lineageByExecutable =
       <String, _ProjectLineageState>{};
   ProjectActivityDiagnostic? _latestDiagnostic;
@@ -880,6 +910,317 @@ class LinuxProjectActivityMonitor
     return 'DIAG-02';
   }
 
+  Future<_LinuxProcessScreen> _screenProcess(int pid) async {
+    final LinuxProcStatRecord stat;
+    try {
+      final String? statText = await _reader.readStat(pid);
+      if (statText == null) {
+        return _LinuxProcessScreen(
+          pid: pid,
+          failure: LinuxProcInspectionException(
+            pid,
+            'process disappeared before stat',
+            kind: LinuxProcInspectionFailureKind.processDisappeared,
+          ),
+        );
+      }
+      final LinuxProcStatRecord? parsed = const LinuxProcStatParser().parse(
+        statText,
+        expectedPid: pid,
+      );
+      if (parsed == null) {
+        return _LinuxProcessScreen(
+          pid: pid,
+          failure: LinuxProcInspectionException(
+            pid,
+            'malformed stat',
+            kind: LinuxProcInspectionFailureKind.malformedRecord,
+          ),
+        );
+      }
+      stat = parsed;
+    } on FileSystemException catch (error) {
+      final String code = _diagnosticCodeForFileSystemError(
+        error,
+        processEntry: true,
+      );
+      final LinuxProcInspectionFailureKind kind = code == 'DIAG-03'
+          ? LinuxProcInspectionFailureKind.permissionDenied
+          : code == 'DIAG-04'
+          ? LinuxProcInspectionFailureKind.processDisappeared
+          : LinuxProcInspectionFailureKind.unavailable;
+      return _LinuxProcessScreen(
+        pid: pid,
+        failure: LinuxProcInspectionException(
+          pid,
+          'process screen failed',
+          kind: kind,
+        ),
+      );
+    } on FormatException {
+      return _LinuxProcessScreen(
+        pid: pid,
+        failure: LinuxProcInspectionException(
+          pid,
+          'malformed stat',
+          kind: LinuxProcInspectionFailureKind.malformedRecord,
+        ),
+      );
+    }
+    try {
+      final String? executable = await _reader.readExe(pid);
+      if (executable == null || executable.isEmpty) {
+        return _LinuxProcessScreen(
+          pid: pid,
+          stat: stat,
+          failure: LinuxProcInspectionException(
+            pid,
+            'missing executable evidence',
+            kind: LinuxProcInspectionFailureKind.missingExecutable,
+          ),
+        );
+      }
+      return _LinuxProcessScreen(
+        pid: pid,
+        stat: stat,
+        executable: executable,
+      );
+    } on FileSystemException catch (error) {
+      final String code = _diagnosticCodeForFileSystemError(
+        error,
+        processEntry: true,
+      );
+      final LinuxProcInspectionFailureKind kind = code == 'DIAG-03'
+          ? LinuxProcInspectionFailureKind.permissionDenied
+          : code == 'DIAG-04'
+          ? LinuxProcInspectionFailureKind.processDisappeared
+          : LinuxProcInspectionFailureKind.unavailable;
+      return _LinuxProcessScreen(
+        pid: pid,
+        stat: stat,
+        failure: LinuxProcInspectionException(
+          pid,
+          'process screen failed',
+          kind: kind,
+        ),
+      );
+    } on FormatException {
+      return _LinuxProcessScreen(
+        pid: pid,
+        stat: stat,
+        failure: LinuxProcInspectionException(
+          pid,
+          'malformed stat',
+          kind: LinuxProcInspectionFailureKind.malformedRecord,
+        ),
+      );
+    }
+  }
+
+  Future<List<_LinuxProcessScreen>> _screenProcesses(List<int> pids) async {
+    final List<_LinuxProcessScreen> screens = <_LinuxProcessScreen>[];
+    final int concurrency = _screeningConcurrency < 1
+        ? 1
+        : _screeningConcurrency > 64
+        ? 64
+        : _screeningConcurrency;
+    for (int offset = 0; offset < pids.length; offset += concurrency) {
+      final int end = offset + concurrency > pids.length
+          ? pids.length
+          : offset + concurrency;
+      screens.addAll(
+        await Future.wait(
+          pids.sublist(offset, end).map(_screenProcess),
+        ),
+      );
+    }
+    return screens;
+  }
+
+  Future<ProjectActivityState> _inspectScreenedProcesses(
+    List<int> pids,
+    String projectExecutable,
+    _ProjectLineageState lineage,
+    int inspection,
+  ) async {
+    final List<_LinuxProcessScreen> screens = await _screenProcesses(pids);
+    final Map<int, _LinuxProcessScreen> screensByPid = <int, _LinuxProcessScreen>{
+      for (final _LinuxProcessScreen screen in screens) screen.pid: screen,
+    };
+    final Set<int> relevantPids = <int>{};
+    String? failureCode;
+
+    for (final _LinuxProcessScreen screen in screens) {
+      final _LinuxProcessIdentity? retainedIdentity =
+          lineage.knownIdentityByPid[screen.pid];
+      final bool retained = _hasRetainedOriginalLineage(
+        lineage,
+        screen.pid,
+      );
+      final bool exact =
+          _isOriginalExecutable(screen.executable, projectExecutable);
+      if (retained || exact) {
+        relevantPids.add(screen.pid);
+        if (retainedIdentity != null &&
+            screen.stat != null &&
+            screen.stat!.startTimeTicks != retainedIdentity.startTimeTicks) {
+          failureCode ??= 'DIAG-05';
+        }
+        if (screen.failure != null) {
+          failureCode ??= _diagnosticCodeForFailure(screen.failure!.kind);
+        }
+      }
+    }
+
+    bool addedDescendant;
+    do {
+      addedDescendant = false;
+      for (final _LinuxProcessScreen screen in screens) {
+        if (screen.stat != null &&
+            relevantPids.contains(screen.stat!.parentPid) &&
+            relevantPids.add(screen.pid)) {
+          addedDescendant = true;
+        }
+      }
+    } while (addedDescendant);
+
+    final List<LinuxProcessSnapshot> snapshots = <LinuxProcessSnapshot>[];
+    bool directActivity = false;
+    final LinuxProcProcessInspector inspector = LinuxProcProcessInspector(
+      _reader,
+    );
+    Future<void> inspectRelevant(int pid) async {
+      final _LinuxProcessScreen? screen = screensByPid[pid];
+      try {
+        final LinuxProcessSnapshot process = await inspector.inspect(
+          pid,
+          initialStat: screen?.stat,
+          initialExecutable: screen?.executable,
+        );
+        snapshots.add(process);
+        if (p.posix.normalize(_stripDeleted(process.executable)) ==
+            projectExecutable) {
+          directActivity = true;
+        }
+      } on LinuxProcInspectionException catch (error) {
+        failureCode ??= _diagnosticCodeForFailure(error.kind);
+      } on FileSystemException catch (error) {
+        failureCode ??= _diagnosticCodeForFileSystemError(
+          error,
+          processEntry: true,
+        );
+      } on FormatException {
+        failureCode ??= 'DIAG-06';
+      }
+    }
+
+    final List<int> relevant = relevantPids.toList()..sort();
+    for (final int pid in relevant) {
+      await inspectRelevant(pid);
+    }
+
+    final Map<int, LinuxProcessSnapshot> snapshotsByPid =
+        <int, LinuxProcessSnapshot>{
+          for (final LinuxProcessSnapshot snapshot in snapshots)
+            snapshot.stat.pid: snapshot,
+        };
+    final Set<int> tracerPids = <int>{
+      for (final LinuxProcessSnapshot process in snapshots)
+        if (process.tracerPid != null && process.tracerPid! > 0)
+          process.tracerPid!,
+    };
+    tracerPids.removeAll(snapshotsByPid.keys);
+    for (final int tracerPid in tracerPids) {
+      final _LinuxProcessScreen? screen = screensByPid[tracerPid];
+      try {
+        snapshots.add(
+          await inspector.inspect(
+            tracerPid,
+            initialStat: screen?.stat,
+            initialExecutable: screen?.executable,
+          ),
+        );
+      } on LinuxProcInspectionException catch (error) {
+        failureCode ??= _diagnosticCodeForFailure(error.kind);
+      } on FileSystemException catch (error) {
+        failureCode ??= _diagnosticCodeForFileSystemError(
+          error,
+          processEntry: true,
+        );
+      } on FormatException {
+        failureCode ??= 'DIAG-06';
+      }
+    }
+    snapshotsByPid
+      ..clear()
+      ..addAll(<int, LinuxProcessSnapshot>{
+        for (final LinuxProcessSnapshot snapshot in snapshots)
+          snapshot.stat.pid: snapshot,
+      });
+
+    for (final LinuxProcessSnapshot process in snapshots) {
+      final _LinuxProcessIdentity identity = _LinuxProcessIdentity(
+        process.stat.pid,
+        process.stat.startTimeTicks,
+      );
+      final bool matchingOriginal =
+          p.posix.normalize(_stripDeleted(process.executable)) ==
+          projectExecutable;
+      final bool retained = _hasRetainedOriginalLineage(
+        lineage,
+        process.stat.pid,
+      );
+      final bool retainedRoot =
+          retained &&
+          (lineage.rootsByProcess[identity]?.contains(identity) ?? false);
+      if (retainedRoot && !matchingOriginal) {
+        failureCode ??= 'DIAG-09';
+      }
+      if (!process.parentPidStable && (retained || matchingOriginal)) {
+        failureCode ??= 'DIAG-09';
+      }
+      final int? previousParent = lineage.parentPidByProcess[identity];
+      if (retained &&
+          previousParent != null &&
+          previousParent != process.stat.parentPid) {
+        failureCode ??= 'DIAG-09';
+      }
+      if (process.debuggerFailure != null &&
+          (retained || matchingOriginal)) {
+        failureCode ??= _diagnosticCodeForFailure(process.debuggerFailure!);
+      }
+      final int? tracerPid = process.tracerPid;
+      if (tracerPid != null && tracerPid > 0) {
+        if (tracerPid == process.stat.pid &&
+            (retained || matchingOriginal)) {
+          failureCode ??= 'DIAG-09';
+        }
+        final LinuxProcessSnapshot? tracer = snapshotsByPid[tracerPid];
+        if (tracer == null ||
+            tracer.stat.startTimeTicks != process.tracerStartTimeTicks) {
+          failureCode ??= 'DIAG-04';
+        }
+      }
+    }
+
+    final Set<_LinuxProcessIdentity> relevantProcesses = _recordLineage(
+      lineage,
+      inspection,
+      snapshots,
+      projectExecutable,
+    );
+    if (directActivity) {
+      return _complete('DIAG-01', ProjectActivityState.active);
+    }
+    if (failureCode != null) {
+      return _complete(failureCode!, ProjectActivityState.unknown);
+    }
+    if (relevantProcesses.isNotEmpty) {
+      return _complete('DIAG-01', ProjectActivityState.active);
+    }
+    return _complete('DIAG-12', ProjectActivityState.inactive);
+  }
+
   @override
   Future<ProjectActivityState> inspect(Project project) async {
     _latestDiagnostic = null;
@@ -915,6 +1256,14 @@ class LinuxProjectActivityMonitor
     );
     final _ProjectLineageState lineage = _lineageFor(projectExecutable);
     final int inspection = ++lineage.nextInspection;
+    if (_screeningConcurrency > 0) {
+      return _inspectScreenedProcesses(
+        pids,
+        projectExecutable,
+        lineage,
+        inspection,
+      );
+    }
     final LinuxProcProcessInspector inspector = LinuxProcProcessInspector(
       _reader,
     );
