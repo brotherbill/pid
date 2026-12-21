@@ -56,6 +56,12 @@ class _Settings implements SettingsRepository {
     }
     showOriginalEditingReminder = show;
   }
+
+  @override
+  Future<PidTheme> loadPidTheme() async => PidTheme.sun;
+
+  @override
+  Future<void> savePidTheme(PidTheme theme) async {}
 }
 
 class _Activity implements ProjectActivityMonitor {

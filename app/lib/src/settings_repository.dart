@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'core/pid_exception.dart';
 import 'custom_lesson_store.dart';
 
+enum PidTheme { sun, moon }
+
 abstract interface class SettingsRepository {
   Future<String> loadSelectedChapter();
   Future<void> saveSelectedChapter(String chapter);
@@ -15,6 +17,8 @@ abstract interface class SettingsRepository {
   Future<void> saveCustomProjectSort(CustomLessonSort sort);
   Future<bool> loadShowOriginalEditingReminder();
   Future<void> saveShowOriginalEditingReminder(bool show);
+  Future<PidTheme> loadPidTheme();
+  Future<void> savePidTheme(PidTheme theme);
 }
 
 class FileSettingsRepository implements SettingsRepository {
@@ -85,6 +89,21 @@ class FileSettingsRepository implements SettingsRepository {
     'showOriginalEditingReminder',
     show,
     'PiD could not save the Original editing reminder preference.',
+  );
+
+  @override
+  Future<PidTheme> loadPidTheme() async {
+    final Object? value = (await _readSettings())['pidTheme'];
+    return value is String && value == PidTheme.moon.name
+        ? PidTheme.moon
+        : PidTheme.sun;
+  }
+
+  @override
+  Future<void> savePidTheme(PidTheme theme) => _updateSettings(
+    'pidTheme',
+    theme.name,
+    'PiD could not save the PiD theme preference.',
   );
 
   CustomLessonSort _sortFromSettings(

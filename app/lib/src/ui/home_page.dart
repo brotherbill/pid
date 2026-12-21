@@ -8,6 +8,7 @@ import '../custom_lesson_store.dart';
 import '../models.dart';
 import '../pid_controller.dart';
 import '../project_name_rules.dart';
+import 'settings_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -405,6 +406,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ],
         ),
         actions: <Widget>[
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: controller.busy
+                ? null
+                : () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (BuildContext context) =>
+                          SettingsPage(controller: controller),
+                    ),
+                  ),
+            icon: const Icon(Icons.settings),
+          ),
           IconButton(
             tooltip: 'Refresh tool detection',
             onPressed: controller.busy ? null : controller.refreshToolsFromUser,

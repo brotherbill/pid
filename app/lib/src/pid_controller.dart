@@ -23,7 +23,8 @@ class PidController extends ChangeNotifier {
     required this.projects,
     required this.customLessons,
     required this.vsCode,
-  });
+    String? executablePath,
+  }) : executablePath = executablePath ?? Platform.resolvedExecutable;
 
   factory PidController.fromEnvironment() {
     final String repositoryRoot = const RepositoryLocator().locate();
@@ -41,6 +42,7 @@ class PidController extends ChangeNotifier {
   final ProjectStore projects;
   final CustomLessonStore customLessons;
   final VsCodeIntegration vsCode;
+  final String executablePath;
 
   LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
@@ -50,6 +52,7 @@ class PidController extends ChangeNotifier {
   String customFilter = '';
   CustomLessonSort customLessonSort = CustomLessonSort.name;
   CustomLessonSort customProjectSort = CustomLessonSort.name;
+  PidTheme pidTheme = PidTheme.sun;
   bool showOriginalEditingReminder = true;
   List<Lesson> availableLessons = <Lesson>[];
   List<Project> availableProjects = <Project>[];
@@ -67,6 +70,7 @@ class PidController extends ChangeNotifier {
   ProjectActivityDiagnostic? activityDiagnostic;
   bool activityDiagnosticVisible = false;
   bool busy = true;
+  bool settingsBusy = false;
   ProjectActivityState selectedProjectActivity = ProjectActivityState.unknown;
   ProjectActivityState selectedCustomProjectActivity =
       ProjectActivityState.unknown;
@@ -136,6 +140,15 @@ class PidController extends ChangeNotifier {
   bool get canDeleteCustomLesson =>
       tab == LessonTab.myLessons && !busy && selectedCustomLesson != null;
 
+  String get authoritativeLessonsPath => lessons.chapterDirectory.path;
+  String get developerContentPath => projects.devDirectory.path;
+  String get configurationDirectoryPath => settings is FileSettingsRepository
+      ? (settings as FileSettingsRepository).file.parent.path
+      : 'Unavailable for this settings provider';
+  String get settingsFilePath => settings is FileSettingsRepository
+      ? (settings as FileSettingsRepository).file.path
+      : 'Unavailable for this settings provider';
+
   bool get isRestoringOriginal =>
       _restoreState == _RestoreWorkflowState.restoring;
 
@@ -191,6 +204,7 @@ class PidController extends ChangeNotifier {
   Future<void> initialize() async {
     busy = true;
     error = null;
+    pidTheme = PidTheme.sun;
     showOriginalEditingReminder = true;
     notifyListeners();
 
@@ -198,6 +212,7 @@ class PidController extends ChangeNotifier {
       chapter = await settings.loadSelectedChapter();
       customLessonSort = await settings.loadCustomLessonSort();
       customProjectSort = await settings.loadCustomProjectSort();
+      pidTheme = await settings.loadPidTheme();
       showOriginalEditingReminder =
           await settings.loadShowOriginalEditingReminder();
       await _loadChapter();
@@ -548,16 +563,48 @@ class PidController extends ChangeNotifier {
   }
 
   Future<bool> optOutOfOriginalEditingReminder() async {
+    return setShowOriginalEditingReminder(false);
+  }
+
+  Future<bool> setShowOriginalEditingReminder(bool show) async {
+    if (settingsBusy) {
+      return false;
+    }
+    settingsBusy = true;
+    notifyListeners();
     try {
-      await settings.saveShowOriginalEditingReminder(false);
-      showOriginalEditingReminder = false;
+      await settings.saveShowOriginalEditingReminder(show);
+      showOriginalEditingReminder = show;
       error = null;
-      notifyListeners();
       return true;
     } catch (caught) {
       _setFailure(caught);
-      notifyListeners();
       return false;
+    } finally {
+      settingsBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> changePidTheme(PidTheme theme) async {
+    if (settingsBusy) {
+      return false;
+    }
+    settingsBusy = true;
+    final PidTheme previousTheme = pidTheme;
+    pidTheme = theme;
+    notifyListeners();
+    try {
+      await settings.savePidTheme(theme);
+      error = null;
+      return true;
+    } catch (caught) {
+      pidTheme = previousTheme;
+      _setFailure(caught);
+      return false;
+    } finally {
+      settingsBusy = false;
+      notifyListeners();
     }
   }
 

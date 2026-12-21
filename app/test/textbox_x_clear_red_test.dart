@@ -40,6 +40,12 @@ class _Settings implements SettingsRepository {
 
   @override
   Future<void> saveShowOriginalEditingReminder(bool show) async {}
+
+  @override
+  Future<PidTheme> loadPidTheme() async => PidTheme.sun;
+
+  @override
+  Future<void> savePidTheme(PidTheme theme) async {}
 }
 
 class _Controller extends PidController {

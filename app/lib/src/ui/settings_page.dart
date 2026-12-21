@@ -1,0 +1,333 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../pid_controller.dart';
+import '../settings_repository.dart';
+
+String formatSettingsPath(
+  String path, {
+  required bool isDirectory,
+  required bool isWindows,
+}) {
+  if (path.isEmpty) {
+    return path;
+  }
+  final p.Context context = isWindows ? p.windows : p.posix;
+  final String normalized = context.normalize(path);
+  final String separator = context.separator;
+  if (!isDirectory || normalized == separator) {
+    return normalized;
+  }
+  var withoutTrailing = normalized;
+  while (withoutTrailing.length > 1 && withoutTrailing.endsWith(separator)) {
+    withoutTrailing = withoutTrailing.substring(
+      0,
+      withoutTrailing.length - 1,
+    );
+  }
+  return '$withoutTrailing$separator';
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({required this.controller, super.key});
+
+  final PidController controller;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  static const double _arrowScrollDistance = 48;
+
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  PidController get controller => widget.controller;
+
+  bool get _editableHasFocus {
+    final BuildContext? focusContext =
+        FocusManager.instance.primaryFocus?.context;
+    return focusContext?.widget is EditableText ||
+        focusContext?.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        _editableHasFocus) {
+      return KeyEventResult.ignored;
+    }
+    if (!_scrollController.hasClients) {
+      return KeyEventResult.ignored;
+    }
+    final ScrollPosition position = _scrollController.position;
+    final double? target = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown =>
+        position.pixels + _arrowScrollDistance,
+      LogicalKeyboardKey.arrowUp =>
+        position.pixels - _arrowScrollDistance,
+      LogicalKeyboardKey.pageDown =>
+        position.pixels + position.viewportDimension,
+      LogicalKeyboardKey.pageUp =>
+        position.pixels - position.viewportDimension,
+      LogicalKeyboardKey.home => position.minScrollExtent,
+      LogicalKeyboardKey.end => position.maxScrollExtent,
+      _ => null,
+    };
+    if (target == null) {
+      return KeyEventResult.ignored;
+    }
+    final double clamped = target
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if (clamped == position.pixels) {
+      return KeyEventResult.handled;
+    }
+    _scrollController.jumpTo(clamped);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? child) => Scaffold(
+        appBar: AppBar(title: const Text('Settings')),
+        body: Focus(
+          autofocus: true,
+          onKeyEvent: _handleKeyEvent,
+          child: Scrollbar(
+            controller: _scrollController,
+            thumbVisibility: true,
+            child: ListView(
+              key: const Key('settings-scroll-view'),
+              controller: _scrollController,
+              primary: false,
+              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
+              children: <Widget>[
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 920),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        if (controller.error != null) ...<Widget>[
+                          Material(
+                            color: Theme.of(context).colorScheme.errorContainer,
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: SelectableText(
+                                controller.error!,
+                                style: TextStyle(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                        ],
+                        _SettingsSection(
+                          title: 'Appearance',
+                          subtitle:
+                              'Choose Sun for a light appearance or Moon for a '
+                              'dark appearance.',
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 12,
+                            children: <Widget>[
+                              ChoiceChip(
+                                avatar: const Icon(Icons.light_mode),
+                                label: const Text('Sun'),
+                                selected: controller.pidTheme == PidTheme.sun,
+                                onSelected: controller.settingsBusy
+                                    ? null
+                                    : (bool selected) {
+                                        if (selected) {
+                                          controller.changePidTheme(
+                                            PidTheme.sun,
+                                          );
+                                        }
+                                      },
+                              ),
+                              ChoiceChip(
+                                avatar: const Icon(Icons.dark_mode),
+                                label: const Text('Moon'),
+                                selected: controller.pidTheme == PidTheme.moon,
+                                onSelected: controller.settingsBusy
+                                    ? null
+                                    : (bool selected) {
+                                        if (selected) {
+                                          controller.changePidTheme(
+                                            PidTheme.moon,
+                                          );
+                                        }
+                                      },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        _SettingsSection(
+                          title: 'Original',
+                          subtitle:
+                              'Control whether PiD reminds you that Original '
+                              'is a temporary workspace.',
+                          child: SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Show the Original editing warning',
+                            ),
+                            value: controller.showOriginalEditingReminder,
+                            onChanged: controller.settingsBusy
+                                ? null
+                                : (bool show) {
+                                    controller.setShowOriginalEditingReminder(
+                                      show,
+                                    );
+                                  },
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        _SettingsSection(
+                          title: 'File Locations',
+                          subtitle:
+                              'These locations are displayed for reference. '
+                              'PiD does not relocate or edit them here.',
+                          child: Column(
+                            children: <Widget>[
+                              _PathRow(
+                                label: 'PiD executable or installation',
+                                path: controller.executablePath,
+                                isDirectory: false,
+                              ),
+                              const Divider(height: 28),
+                              _PathRow(
+                                label: 'Authoritative PiD Lessons',
+                                path: controller.authoritativeLessonsPath,
+                                isDirectory: true,
+                              ),
+                              const Divider(height: 28),
+                              _PathRow(
+                                label: 'Developer-created content',
+                                path: controller.developerContentPath,
+                                isDirectory: true,
+                              ),
+                              const Divider(height: 28),
+                              _PathRow(
+                                label: 'Configuration directory',
+                                path: controller.configurationDirectoryPath,
+                                isDirectory: true,
+                              ),
+                              const Divider(height: 28),
+                              _PathRow(
+                                label: 'settings.json',
+                                path: controller.settingsFilePath,
+                                isDirectory: false,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({
+    required this.title,
+    required this.subtitle,
+    required this.child,
+  });
+
+  final String title;
+  final String subtitle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(title, style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: 8),
+            Text(subtitle),
+            const SizedBox(height: 24),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PathRow extends StatelessWidget {
+  const _PathRow({
+    required this.label,
+    required this.path,
+    required this.isDirectory,
+  });
+
+  final String label;
+  final String path;
+  final bool isDirectory;
+
+  @override
+  Widget build(BuildContext context) {
+    final String displayedPath = formatSettingsPath(
+      path,
+      isDirectory: isDirectory,
+      isWindows: p.style == p.Style.windows,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(label, style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: SelectableText(
+                displayedPath,
+                key: ValueKey<String>('path:$label'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            IconButton(
+              tooltip: 'Copy $label',
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: displayedPath));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('$label copied.')),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
