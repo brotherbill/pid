@@ -13,6 +13,8 @@ abstract interface class SettingsRepository {
   Future<void> saveCustomLessonSort(CustomLessonSort sort);
   Future<CustomLessonSort> loadCustomProjectSort();
   Future<void> saveCustomProjectSort(CustomLessonSort sort);
+  Future<bool> loadShowOriginalEditingReminder();
+  Future<void> saveShowOriginalEditingReminder(bool show);
 }
 
 class FileSettingsRepository implements SettingsRepository {
@@ -70,6 +72,19 @@ class FileSettingsRepository implements SettingsRepository {
     'customProjectSort',
     sort.name,
     'PiD could not save the custom project sort preference.',
+  );
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async {
+    final Object? value = (await _readSettings())['showOriginalEditingReminder'];
+    return value is bool ? value : true;
+  }
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) => _updateSettings(
+    'showOriginalEditingReminder',
+    show,
+    'PiD could not save the Original editing reminder preference.',
   );
 
   CustomLessonSort _sortFromSettings(

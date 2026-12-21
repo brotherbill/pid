@@ -41,6 +41,12 @@ class _Settings implements SettingsRepository {
   Future<void> saveCustomProjectSort(CustomLessonSort sort) async {
     projectSort = sort;
   }
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async => true;
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) async {}
 }
 
 class _VsCode extends VsCodeIntegration {

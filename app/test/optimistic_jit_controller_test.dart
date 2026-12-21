@@ -35,6 +35,12 @@ class _Settings implements SettingsRepository {
 
   @override
   Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async => true;
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) async {}
 }
 
 class _CountingActivity {
@@ -147,6 +153,8 @@ class _TestController extends PidController {
   Future<void> initialize() async {
     if (initializeNormally) {
       await super.initialize();
+    } else {
+      showOriginalEditingReminder = false;
     }
   }
 }

@@ -29,7 +29,9 @@ class RestoreUiController extends PidController {
          projects: ProjectStore(fixture.path, activityMonitor: activityMonitor),
          customLessons: CustomLessonStore(fixture.path),
          vsCode: VsCodeIntegration(),
-       );
+       ) {
+    showOriginalEditingReminder = false;
+  }
   bool restoringForTest = false;
   bool initializeForTest = false;
   bool skipRestorationForTest = false;

@@ -106,6 +106,34 @@ void main() {
       );
     });
 
+    test(
+      'REM-09 Original reminder opt-out survives repository restart',
+      () async {
+        final Directory root = await Directory.systemTemp.createTemp(
+          'pid-reminder-settings-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final Map<String, String> environment = <String, String>{
+          'XDG_CONFIG_HOME': root.path,
+        };
+        final FileSettingsRepository first =
+            FileSettingsRepository.forCurrentUser(
+              environment: environment,
+              isWindows: false,
+            );
+
+        expect(await first.loadShowOriginalEditingReminder(), isTrue);
+        await first.saveShowOriginalEditingReminder(false);
+
+        final FileSettingsRepository reopened =
+            FileSettingsRepository.forCurrentUser(
+              environment: environment,
+              isWindows: false,
+            );
+        expect(await reopened.loadShowOriginalEditingReminder(), isFalse);
+      },
+    );
+
     test('failed writes preserve the previous valid settings', () async {
       final Directory root = await Directory.systemTemp.createTemp(
         'pid-settings-failure-',

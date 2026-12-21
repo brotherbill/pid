@@ -59,6 +59,12 @@ class _Settings implements SettingsRepository {
 
   @override
   Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async => true;
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) async {}
 }
 
 class _ProjectSelectionController extends PidController {
@@ -86,7 +92,9 @@ class _ProjectSelectionController extends PidController {
   Future<bool> Function(String chapter)? chapterChangeHandler;
 
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    showOriginalEditingReminder = false;
+  }
 
   @override
   Future<bool> changeChapter(String value) {

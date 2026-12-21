@@ -43,6 +43,12 @@ class Chapter19Settings implements SettingsRepository {
 
   @override
   Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async => true;
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) async {}
 }
 
 class Chapter19VsCode extends VsCodeIntegration {

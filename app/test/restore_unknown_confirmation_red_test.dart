@@ -84,6 +84,7 @@ class _RecordingController extends PidController {
         vsCode: _VsCode(platform: ToolPlatform.linux),
       ) {
     busy = false;
+    showOriginalEditingReminder = false;
   }
 
   int restoreCalls = 0;
@@ -131,7 +132,9 @@ class _RaceController extends PidController {
         projects: store,
         customLessons: CustomLessonStore(fixture.path),
         vsCode: code,
-      );
+      ) {
+    showOriginalEditingReminder = false;
+  }
 
   final Completer<void> launchFinished = Completer<void>();
 

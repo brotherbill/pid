@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -19,6 +20,10 @@ import 'support/repository_fixture.dart';
 Finder tile(String label) => find.widgetWithText(ListTile, label);
 
 class _Settings implements SettingsRepository {
+  bool showOriginalEditingReminder = true;
+  bool failReminderSave = false;
+  int reminderSaveCalls = 0;
+
   @override
   Future<String> loadSelectedChapter() async => '01';
 
@@ -38,6 +43,19 @@ class _Settings implements SettingsRepository {
 
   @override
   Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
+
+  @override
+  Future<bool> loadShowOriginalEditingReminder() async =>
+      showOriginalEditingReminder;
+
+  @override
+  Future<void> saveShowOriginalEditingReminder(bool show) async {
+    reminderSaveCalls++;
+    if (failReminderSave) {
+      throw StateError('Preference write failed.');
+    }
+    showOriginalEditingReminder = show;
+  }
 }
 
 class _Activity implements ProjectActivityMonitor {
@@ -98,10 +116,15 @@ class _VsCode extends VsCodeIntegration {
 }
 
 class _Controller extends PidController {
-  _Controller(RepositoryFixture fixture, this.fastStore, this.recordingVsCode)
+  _Controller(
+    RepositoryFixture fixture,
+    this.fastStore,
+    this.recordingVsCode,
+    this.memorySettings,
+  )
     : super(
         lessons: LessonRepository(fixture.path),
-        settings: _Settings(),
+        settings: memorySettings,
         projects: fastStore,
         customLessons: CustomLessonStore(fixture.path),
         vsCode: recordingVsCode,
@@ -111,6 +134,7 @@ class _Controller extends PidController {
 
   final _Store fastStore;
   final _VsCode recordingVsCode;
+  final _Settings memorySettings;
   int launchCalls = 0;
 
   @override
@@ -128,6 +152,7 @@ void main() {
   late _Activity activity;
   late _Store store;
   late _VsCode vsCode;
+  late _Settings settings;
   late _Controller controller;
   late Lesson lesson;
   late Project original;
@@ -139,7 +164,8 @@ void main() {
     store = _Store(fixture.path, activity: activity);
     original = await store.ensureDefinitiveSandbox(lesson);
     vsCode = _VsCode();
-    controller = _Controller(fixture, store, vsCode);
+    settings = _Settings();
+    controller = _Controller(fixture, store, vsCode, settings);
     controller
       ..availableLessons = <Lesson>[lesson]
       ..selectedLesson = lesson
@@ -281,6 +307,7 @@ void main() {
   testWidgets('FAST-07 button uses silent Original refresh workflow', (
     WidgetTester tester,
   ) async {
+    expect(await controller.optOutOfOriginalEditingReminder(), isTrue);
     controller.selectedProjectActivity = ProjectActivityState.unknown;
     await pumpPage(tester);
     expect(controller.busy, isFalse);
@@ -295,9 +322,23 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
+  testWidgets('REM-01 Original opening shows editing reminder first', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Editing Original'), findsOneWidget);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
   testWidgets('FAST-08 right-click and double-click share refresh workflow', (
     WidgetTester tester,
   ) async {
+    expect(await controller.optOutOfOriginalEditingReminder(), isTrue);
     controller.selectedProjectActivity = ProjectActivityState.unknown;
     await pumpPage(tester);
 
@@ -313,5 +354,254 @@ void main() {
     await waitForLaunches(tester, 2);
     expect(store.restoreCalls, 2);
     expect(vsCode.launchCount, 2);
+  });
+
+  testWidgets('REM-02 dialog copy and controls start unchecked', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Editing Original'), findsOneWidget);
+    expect(find.text('Original is a temporary workspace.'), findsOneWidget);
+    expect(
+      find.text('You can freely edit, build, and debug Original.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'The next time you open Original, your changes will be discarded\n'
+        'and the original lesson files restored.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('To keep your changes, use New Program Variant.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text("Got it. Don't show me this message again."),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('Continue to VS Code'), findsOneWidget);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
+  testWidgets('REM-03 Cancel after checking changes no preference', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text("Got it. Don't show me this message again."));
+    expect(settings.reminderSaveCalls, 0);
+    expect(settings.showOriginalEditingReminder, isTrue);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(settings.reminderSaveCalls, 0);
+    expect(settings.showOriginalEditingReminder, isTrue);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
+  testWidgets('REM-04 Escape cancels without saving or opening', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text("Got it. Don't show me this message again."));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(settings.reminderSaveCalls, 0);
+    expect(settings.showOriginalEditingReminder, isTrue);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
+  testWidgets('REM-05 dismissing the dialog cancels without saving', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(settings.reminderSaveCalls, 0);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
+  testWidgets('REM-06 unchecked Continue opens without saving opt-out', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue to VS Code'));
+    await waitForLaunches(tester, 1);
+
+    expect(settings.reminderSaveCalls, 0);
+    expect(settings.showOriginalEditingReminder, isTrue);
+    expect(store.restoreCalls, 1);
+    expect(controller.launchCalls, 1);
+    expect(vsCode.launchCount, 1);
+
+    controller
+      ..selectedProjectActivity = ProjectActivityState.inactive
+      ..notifyListeners();
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+    expect(find.text('Editing Original'), findsOneWidget);
+    expect(settings.reminderSaveCalls, 0);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('REM-07 checked Continue persists opt-out before opening', (
+    WidgetTester tester,
+  ) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Got it. Don't show me this message again."));
+    expect(settings.reminderSaveCalls, 0);
+    expect(controller.showOriginalEditingReminder, isTrue);
+    await tester.tap(find.text('Continue to VS Code'));
+    await waitForLaunches(tester, 1);
+
+    expect(settings.reminderSaveCalls, 1);
+    expect(settings.showOriginalEditingReminder, isFalse);
+    expect(controller.showOriginalEditingReminder, isFalse);
+    expect(store.restoreCalls, 1);
+    expect(controller.launchCalls, 1);
+    expect(vsCode.launchCount, 1);
+  });
+
+  testWidgets('REM-08 failed opt-out save reports failure and does not open', (
+    WidgetTester tester,
+  ) async {
+    settings.failReminderSave = true;
+    await pumpPage(tester);
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Got it. Don't show me this message again."));
+    await tester.tap(find.text('Continue to VS Code'));
+    await tester.pumpAndSettle();
+
+    expect(settings.reminderSaveCalls, 1);
+    expect(settings.showOriginalEditingReminder, isTrue);
+    expect(controller.showOriginalEditingReminder, isTrue);
+    expect(controller.error, contains('Preference write failed.'));
+    expect(store.restoreCalls, 0);
+    expect(controller.launchCalls, 0);
+    expect(vsCode.launchCount, 0);
+  });
+
+  testWidgets('REM-10 reminder applies to each curated Original', (
+    WidgetTester tester,
+  ) async {
+    final Lesson secondLesson = (await tester.runAsync(
+      () => fixture.addLesson('c01_p002_a_second_fast_open'),
+    ))!;
+    final Project secondOriginal = (await tester.runAsync(
+      () => store.ensureDefinitiveSandbox(secondLesson),
+    ))!;
+    await pumpPage(tester);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+    expect(find.text('Editing Original'), findsOneWidget);
+
+    controller
+      ..availableLessons = <Lesson>[lesson, secondLesson]
+      ..availableProjects = <Project>[secondOriginal]
+      ..selectedLesson = secondLesson
+      ..selectedProject = secondOriginal
+      ..selectedProjectActivity = ProjectActivityState.inactive
+      ..notifyListeners();
+
+    await tester.tap(find.text('Continue to VS Code'));
+    await tester.pumpAndSettle();
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Editing Original'), findsOneWidget);
+    expect(settings.reminderSaveCalls, 0);
+    expect(store.restoreCalls, 0);
+    expect(vsCode.launchCount, 0);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('REM-11 variants and My Lessons do not show the reminder', (
+    WidgetTester tester,
+  ) async {
+    final Project variant = (await tester.runAsync(
+      () => store.createVariant(original, 'experiment'),
+    ))!;
+    controller
+      ..availableProjects = <Project>[original, variant]
+      ..selectedProject = variant
+      ..selectedProjectActivity = ProjectActivityState.inactive;
+    await pumpPage(tester);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await waitForLaunches(tester, 1);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    final CustomLesson custom = (await tester.runAsync(
+      () => controller.customLessons.createLesson('my_lesson', 'My project'),
+    ))!;
+    controller
+      ..tab = LessonTab.myLessons
+      ..availableCustomLessons = <CustomLesson>[custom]
+      ..availableCustomProjects = custom.projects
+      ..selectedCustomLesson = custom
+      ..selectedCustomProject = custom.firstProject
+      ..selectedCustomProjectActivity = ProjectActivityState.inactive
+      ..busy = false
+      ..notifyListeners();
+
+    await tester.tap(find.text('Open in VS Code'));
+    await waitForLaunches(tester, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(settings.reminderSaveCalls, 0);
+  });
+
+  testWidgets('REM-12 opted-out Original keeps the fast refresh path', (
+    WidgetTester tester,
+  ) async {
+    expect(await controller.optOutOfOriginalEditingReminder(), isTrue);
+    controller.selectedProjectActivity = ProjectActivityState.unknown;
+    await pumpPage(tester);
+
+    await tester.tap(find.text('Open in VS Code'));
+    await waitForLaunches(tester, 1);
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(store.restoreCalls, 1);
+    expect(activity.calls, 2);
+    expect(controller.launchCalls, 1);
+    expect(vsCode.launchCount, 1);
   });
 }

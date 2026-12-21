@@ -50,6 +50,7 @@ class PidController extends ChangeNotifier {
   String customFilter = '';
   CustomLessonSort customLessonSort = CustomLessonSort.name;
   CustomLessonSort customProjectSort = CustomLessonSort.name;
+  bool showOriginalEditingReminder = true;
   List<Lesson> availableLessons = <Lesson>[];
   List<Project> availableProjects = <Project>[];
   List<CustomLesson> availableCustomLessons = <CustomLesson>[];
@@ -190,12 +191,15 @@ class PidController extends ChangeNotifier {
   Future<void> initialize() async {
     busy = true;
     error = null;
+    showOriginalEditingReminder = true;
     notifyListeners();
 
     try {
       chapter = await settings.loadSelectedChapter();
       customLessonSort = await settings.loadCustomLessonSort();
       customProjectSort = await settings.loadCustomProjectSort();
+      showOriginalEditingReminder =
+          await settings.loadShowOriginalEditingReminder();
       await _loadChapter();
       status = 'Chapter $chapter loaded.';
     } catch (caught) {
@@ -540,6 +544,20 @@ class PidController extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  Future<bool> optOutOfOriginalEditingReminder() async {
+    try {
+      await settings.saveShowOriginalEditingReminder(false);
+      showOriginalEditingReminder = false;
+      error = null;
+      notifyListeners();
+      return true;
+    } catch (caught) {
+      _setFailure(caught);
+      notifyListeners();
+      return false;
     }
   }
 

@@ -125,10 +125,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_preserveListsDuringLaunch || !controller.canLaunch) {
       return;
     }
+    final Project? project = controller.activeSelectedProject;
+    final Lesson? lesson = controller.selectedLesson;
     setState(() {
       _preserveListsDuringLaunch = true;
     });
     try {
+      if (controller.tab == LessonTab.pidLessons &&
+          project?.isOriginalProject == true &&
+          controller.showOriginalEditingReminder) {
+        final bool? checked = await _showOriginalEditingReminder();
+        if (!mounted || checked == null) {
+          return;
+        }
+        if (checked) {
+          final bool saved = await controller.optOutOfOriginalEditingReminder();
+          if (!saved) {
+            return;
+          }
+        }
+        if (!mounted) {
+          return;
+        }
+        if (controller.tab != LessonTab.pidLessons ||
+            controller.selectedLesson?.id != lesson?.id ||
+            controller.selectedProject?.id != project?.id) {
+          return;
+        }
+      }
       await controller.launchSelectedProject();
     } finally {
       if (mounted) {
@@ -137,6 +161,62 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  Future<bool?> _showOriginalEditingReminder() {
+    bool checked = false;
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) =>
+            AlertDialog(
+              title: const Text('Editing Original'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text('Original is a temporary workspace.'),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'You can freely edit, build, and debug Original.',
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'The next time you open Original, your changes will be '
+                    'discarded\nand the original lesson files restored.',
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'To keep your changes, use New Program Variant.',
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: checked,
+                    onChanged: (bool? value) {
+                      setDialogState(() {
+                        checked = value ?? false;
+                      });
+                    },
+                    title: const Text(
+                      "Got it. Don't show me this message again.",
+                    ),
+                  ),
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, checked),
+                  child: const Text('Continue to VS Code'),
+                ),
+              ],
+            ),
+      ),
+    );
   }
 
   Future<void> _selectLesson(PidController controller, Lesson lesson) async {
