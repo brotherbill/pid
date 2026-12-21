@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -46,7 +45,6 @@ class PidController extends ChangeNotifier {
   LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
   String chapterTitle = '';
-  String? completedOriginalInventoryChapter;
   String filter = '';
   String projectFilter = '';
   String customFilter = '';
@@ -77,9 +75,6 @@ class PidController extends ChangeNotifier {
   int _customLessonSelectionGeneration = 0;
   final Map<String, List<Project>> _projectCache = <String, List<Project>>{};
   bool _customLessonsLoaded = false;
-  bool _originalInventoryScanActive = false;
-  bool _originalInventoryScanRequested = false;
-  bool _disposed = false;
   Future<ToolStatus>? _toolInspection;
 
   List<Lesson> get filteredLessons =>
@@ -203,27 +198,11 @@ class PidController extends ChangeNotifier {
       customProjectSort = await settings.loadCustomProjectSort();
       await _loadChapter();
       status = 'Chapter $chapter loaded.';
-      completedOriginalInventoryChapter = await lessons
-          .latestCompletedOriginalInventoryChapter(
-            lessons.originalInventoryCacheDirectory,
-          );
-      unawaited(_continueOriginalInventoryScan());
     } catch (caught) {
       _setFailure(caught);
     } finally {
       busy = false;
       notifyListeners();
-    }
-  }
-
-  @override
-  void notifyListeners() {
-    if (_disposed) {
-      return;
-    }
-    super.notifyListeners();
-    if (!busy && !_originalInventoryScanActive) {
-      unawaited(_continueOriginalInventoryScan());
     }
   }
 
@@ -841,92 +820,6 @@ class PidController extends ChangeNotifier {
     if (availableLessons.isNotEmpty) {
       await selectLesson(availableLessons.first);
     }
-  }
-
-  Future<void> scheduleOriginalInventoryScan({
-    bool Function()? shouldYield,
-    void Function()? onYield,
-    int workUnits = 1,
-    Future<void> Function(Future<void> Function() work)? schedule,
-    Directory? cacheRoot,
-  }) async {
-    final bool Function() isYielding = shouldYield ?? () => busy;
-    final Future<void> Function(Future<void> Function() work) scheduler =
-        schedule ??
-        (Future<void> Function() work) async {
-          await work();
-        };
-    await scheduler(() async {
-      if (isYielding()) {
-        onYield?.call();
-        return;
-      }
-      final Directory root =
-          cacheRoot ?? lessons.originalInventoryCacheDirectory;
-      for (var unit = 0; unit < workUnits; unit++) {
-        if (isYielding()) {
-          onYield?.call();
-          return;
-        }
-        final Map<String, Object?> result = await lessons
-            .resumeOriginalInventory(
-              root,
-              maxChapters: 1,
-              revalidateAt: DateTime.now(),
-            );
-        final String? chapter = result['completedChapter'] as String?;
-        if (chapter != null) {
-          await setOriginalInventoryCompletion(completedChapter: chapter);
-        }
-      }
-    });
-  }
-
-  Future<void> _continueOriginalInventoryScan() async {
-    if (_disposed) {
-      return;
-    }
-    if (_originalInventoryScanActive) {
-      _originalInventoryScanRequested = true;
-      return;
-    }
-    _originalInventoryScanActive = true;
-    try {
-      while (!busy) {
-        _originalInventoryScanRequested = false;
-        final bool hadProgress =
-            await _scanNextOriginalInventoryChapterWhenIdle();
-        if (_disposed || busy || !hadProgress) {
-          break;
-        }
-      }
-    } catch (_) {
-      return;
-    } finally {
-      _originalInventoryScanActive = false;
-      if (!_disposed && !busy && _originalInventoryScanRequested) {
-        unawaited(_continueOriginalInventoryScan());
-      }
-    }
-  }
-
-  Future<bool> _scanNextOriginalInventoryChapterWhenIdle() async {
-    final String? previous = completedOriginalInventoryChapter;
-    await scheduleOriginalInventoryScan(workUnits: 1);
-    return !busy && completedOriginalInventoryChapter != previous;
-  }
-
-  Future<void> setOriginalInventoryCompletion({
-    required String? completedChapter,
-  }) async {
-    completedOriginalInventoryChapter = completedChapter;
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    super.dispose();
   }
 
   Future<void> _loadCustomLessons() async {

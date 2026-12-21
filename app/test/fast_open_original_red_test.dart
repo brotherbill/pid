@@ -278,23 +278,7 @@ void main() {
     expect(await original.sourceFile.readAsString(), 'learner edit\n');
   });
 
-  test(
-    'FAST-07 missing or corrupt cache does not prevent refresh or launch',
-    () async {
-      final File cache = File(
-        p.join(fixture.path, 'dev', '.pid-original-inventory', 'c01.json'),
-      );
-      await cache.parent.create(recursive: true);
-      await cache.writeAsString('{corrupt');
-
-      await controller.launchSelectedProject();
-
-      expect(store.restoreCalls, 1);
-      expect(vsCode.launchCount, 1);
-    },
-  );
-
-  testWidgets('FAST-08 button uses silent Original refresh workflow', (
+  testWidgets('FAST-07 button uses silent Original refresh workflow', (
     WidgetTester tester,
   ) async {
     controller.selectedProjectActivity = ProjectActivityState.unknown;
@@ -311,7 +295,7 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('FAST-09 right-click and double-click share refresh workflow', (
+  testWidgets('FAST-08 right-click and double-click share refresh workflow', (
     WidgetTester tester,
   ) async {
     controller.selectedProjectActivity = ProjectActivityState.unknown;

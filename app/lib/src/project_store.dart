@@ -1008,7 +1008,7 @@ class ProjectStore {
           .replaceAll('\\', '/');
       if (entity is File &&
           !_isDisposable(relative) &&
-          repository.classifyOriginalInventoryPath(relative) == 'included' &&
+          repository.classifyAuthoritativePath(relative) == 'included' &&
           !expected.containsKey(relative)) {
         await entity.delete();
       }
@@ -1037,7 +1037,7 @@ class ProjectStore {
           .relative(entity.path, from: directory.path)
           .replaceAll('\\', '/');
       if (_isDisposable(relative) ||
-          repository.classifyOriginalInventoryPath(relative) == 'excluded') {
+          repository.classifyAuthoritativePath(relative) == 'excluded') {
         continue;
       }
       result[relative] = await entity.readAsBytes();
