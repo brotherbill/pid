@@ -50,6 +50,52 @@ class _Controller extends PidController {
   Future<void> initialize() async {}
 }
 
+class _IdleResumeController extends _Controller {
+  _IdleResumeController(super.fixture);
+
+  int scheduleCalls = 0;
+  int activeRuns = 0;
+  int maxActiveRuns = 0;
+  final List<Future<void> Function()> scheduled = <Future<void> Function()>[];
+
+  @override
+  Future<void> scheduleOriginalInventoryScan({
+    bool Function()? shouldYield,
+    void Function()? onYield,
+    int workUnits = 1,
+    Future<void> Function(Future<void> Function() work)? schedule,
+    Directory? cacheRoot,
+  }) async {
+    scheduleCalls++;
+    await super.scheduleOriginalInventoryScan(
+      shouldYield: shouldYield,
+      onYield: onYield,
+      workUnits: workUnits,
+      schedule: (Future<void> Function() work) async {
+        scheduled.add(work);
+      },
+      cacheRoot: cacheRoot,
+    );
+  }
+
+  Future<void> runScheduled() async {
+    final List<Future<void> Function()> ready =
+        List<Future<void> Function()>.of(scheduled);
+    scheduled.clear();
+    for (final Future<void> Function() work in ready) {
+      activeRuns++;
+      if (activeRuns > maxActiveRuns) {
+        maxActiveRuns = activeRuns;
+      }
+      try {
+        await work();
+      } finally {
+        activeRuns--;
+      }
+    }
+  }
+}
+
 void main() {
   late RepositoryFixture fixture;
   late dynamic repository;
@@ -348,6 +394,73 @@ void main() {
 
     expect(controller.busy, isFalse);
     expect(scheduled, isNotEmpty);
+  });
+
+  testWidgets('CACHE-IDLE-RESUME-RED-01 resumes after busy returns to idle', (
+    WidgetTester tester,
+  ) async {
+    for (final String chapter in <String>['00', '01', '02']) {
+      await tester.runAsync(
+        () => write('c$chapter/c${chapter}_p001_a_demo/src/app.d', chapter),
+      );
+    }
+    for (final String chapter in <String>['00', '01']) {
+      await tester.runAsync(
+        () => repository.writeCompletedOriginalInventory(
+          cacheRoot,
+          chapter: chapter,
+          generatedAt: DateTime.now(),
+        ),
+      );
+    }
+    final _IdleResumeController resumeController = _IdleResumeController(
+      fixture,
+    );
+    addTearDown(resumeController.dispose);
+    resumeController.completedOriginalInventoryChapter = '01';
+    resumeController.busy = false;
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(controller: resumeController, startupError: null),
+      ),
+    );
+    await tester.pump();
+
+    await tester.runAsync(
+      () =>
+          resumeController.scheduleOriginalInventoryScan(cacheRoot: cacheRoot),
+    );
+    expect(resumeController.scheduleCalls, 1);
+    expect(resumeController.scheduled, hasLength(1));
+
+    resumeController.busy = true;
+    resumeController.notifyListeners();
+    await tester.runAsync(resumeController.runScheduled);
+    expect(File(p.join(cacheRoot.path, 'c02.json')).existsSync(), isFalse);
+
+    resumeController.busy = false;
+    resumeController.notifyListeners();
+    await tester.pump();
+    expect(resumeController.scheduled, hasLength(1));
+    await tester.runAsync(resumeController.runScheduled);
+    await tester.pump();
+
+    final File c02 = File(p.join(cacheRoot.path, 'c02.json'));
+    expect(await tester.runAsync(() => c02.exists()), isTrue);
+    expect(resumeController.completedOriginalInventoryChapter, '02');
+    expect(
+      (jsonDecode((await tester.runAsync(() => c02.readAsString()))!)
+          as Map<String, Object?>)['complete'],
+      isTrue,
+    );
+    expect(resumeController.maxActiveRuns, 1);
+    expect(find.text('c02 is cached.'), findsOneWidget);
+    final Map<String, String> originals = (await tester.runAsync(
+      () => _snapshot(Directory(p.join(fixture.path, 'chapter'))),
+    ))!;
+    expect(originals['c02/c02_p001_a_demo/src/app.d'], isNotNull);
   });
 
   test('CACHE-15 recovers corrupt or incompatible cache entries', () async {

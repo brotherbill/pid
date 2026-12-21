@@ -77,6 +77,9 @@ class PidController extends ChangeNotifier {
   int _customLessonSelectionGeneration = 0;
   final Map<String, List<Project>> _projectCache = <String, List<Project>>{};
   bool _customLessonsLoaded = false;
+  bool _originalInventoryScanActive = false;
+  bool _originalInventoryScanRequested = false;
+  bool _disposed = false;
   Future<ToolStatus>? _toolInspection;
 
   List<Lesson> get filteredLessons =>
@@ -210,6 +213,17 @@ class PidController extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) {
+      return;
+    }
+    super.notifyListeners();
+    if (!busy && !_originalInventoryScanActive) {
+      unawaited(_continueOriginalInventoryScan());
     }
   }
 
@@ -812,7 +826,6 @@ class PidController extends ChangeNotifier {
     final Future<void> Function(Future<void> Function() work) scheduler =
         schedule ??
         (Future<void> Function() work) async {
-          await Future<void>.delayed(Duration.zero);
           await work();
         };
     await scheduler(() async {
@@ -842,17 +855,37 @@ class PidController extends ChangeNotifier {
   }
 
   Future<void> _continueOriginalInventoryScan() async {
-    if (busy) {
-      await Future<void>.delayed(Duration.zero);
-    }
-    if (busy) {
+    if (_disposed) {
       return;
     }
+    if (_originalInventoryScanActive) {
+      _originalInventoryScanRequested = true;
+      return;
+    }
+    _originalInventoryScanActive = true;
+    try {
+      while (!busy) {
+        _originalInventoryScanRequested = false;
+        final bool hadProgress =
+            await _scanNextOriginalInventoryChapterWhenIdle();
+        if (_disposed || busy || !hadProgress) {
+          break;
+        }
+      }
+    } catch (_) {
+      return;
+    } finally {
+      _originalInventoryScanActive = false;
+      if (!_disposed && !busy && _originalInventoryScanRequested) {
+        unawaited(_continueOriginalInventoryScan());
+      }
+    }
+  }
+
+  Future<bool> _scanNextOriginalInventoryChapterWhenIdle() async {
     final String? previous = completedOriginalInventoryChapter;
     await scheduleOriginalInventoryScan(workUnits: 1);
-    if (!busy && completedOriginalInventoryChapter != previous) {
-      unawaited(_continueOriginalInventoryScan());
-    }
+    return !busy && completedOriginalInventoryChapter != previous;
   }
 
   Future<void> setOriginalInventoryCompletion({
@@ -860,6 +893,12 @@ class PidController extends ChangeNotifier {
   }) async {
     completedOriginalInventoryChapter = completedChapter;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   Future<void> _loadCustomLessons() async {
