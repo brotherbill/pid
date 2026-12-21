@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -70,8 +72,8 @@ class _VsCode extends VsCodeIntegration {
   }
 }
 
-class _ConfirmationController extends PidController {
-  _ConfirmationController(RepositoryFixture fixture)
+class _RecordingController extends PidController {
+  _RecordingController(RepositoryFixture fixture)
     : super(
         lessons: LessonRepository(fixture.path),
         settings: FileSettingsRepository(
@@ -85,16 +87,66 @@ class _ConfirmationController extends PidController {
   }
 
   int restoreCalls = 0;
-  final List<bool> unknownAuthorizations = <bool>[];
 
   @override
   Future<void> initialize() async {}
 
   @override
-  Future<void> restoreOriginalAndOpen({bool allowUnknown = false}) async {
+  Future<void> restoreOriginalAndOpen() async {
     restoreCalls++;
-    unknownAuthorizations.add(allowUnknown);
   }
+}
+
+class _PausingRefreshStore extends ProjectStore {
+  _PausingRefreshStore(super.repositoryRoot, {required super.activityMonitor});
+
+  final Completer<void> refreshStarted = Completer<void>();
+  final Completer<void> resumeRefresh = Completer<void>();
+  final List<String> restoredLessons = <String>[];
+
+  @override
+  Future<Project> restoreDefinitiveSandbox(
+    Lesson lesson, {
+    required Future<void> Function(Project) prepareStagedProject,
+    Project? expectedOriginal,
+  }) async {
+    restoredLessons.add(lesson.id);
+    refreshStarted.complete();
+    await resumeRefresh.future;
+    return super.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: prepareStagedProject,
+      expectedOriginal: expectedOriginal,
+    );
+  }
+}
+
+class _RaceController extends PidController {
+  _RaceController(RepositoryFixture fixture, ProjectStore store, _VsCode code)
+    : super(
+        lessons: LessonRepository(fixture.path),
+        settings: FileSettingsRepository(
+          File(p.join(fixture.path, 'settings.json')),
+        ),
+        projects: store,
+        customLessons: CustomLessonStore(fixture.path),
+        vsCode: code,
+      );
+
+  final Completer<void> launchFinished = Completer<void>();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> launchSelectedProject() async {
+    try {
+      await super.launchSelectedProject();
+    } finally {
+      launchFinished.complete();
+    }
+  }
+
 }
 
 void main() {
@@ -121,15 +173,90 @@ void main() {
     original = await store.ensureDefinitiveSandbox(lesson);
   }
 
-  Future<Project> restoreUnknownAuthorized() =>
-      (store as dynamic).restoreDefinitiveSandbox(
-        lesson,
-        prepareStagedProject: (_) async {},
-        allowUnknown: true,
-      ) as Future<Project>;
+  testWidgets('selection change during refresh cannot restore another lesson', (
+    WidgetTester tester,
+  ) async {
+    await tester.runAsync(prepare);
+    addTearDown(fixture.dispose);
+    final _PausingRefreshStore pausingStore = _PausingRefreshStore(
+      fixture.path,
+      activityMonitor: _Activity(<ProjectActivityState>[ProjectActivityState.inactive]),
+    );
+    final _VsCode code = _VsCode(platform: ToolPlatform.linux);
+    final _RaceController controller = _RaceController(fixture, pausingStore, code);
+    addTearDown(controller.dispose);
+    late Lesson otherLesson;
+    late Project otherOriginal;
+    late Map<String, String> before;
+    await tester.runAsync(() async {
+      otherLesson = await fixture.addLesson('c01_p002_a_other_lesson');
+      otherOriginal = await pausingStore.ensureDefinitiveSandbox(otherLesson);
+      await original.sourceFile.writeAsString('lesson A learner work\n');
+      await otherOriginal.sourceFile.writeAsString('lesson B learner work\n');
+      before = <String, String>{};
+      await for (final FileSystemEntity entity in otherOriginal.directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File) {
+          before[p.relative(entity.path, from: otherOriginal.directory.path)] =
+              base64Encode(await entity.readAsBytes());
+        }
+      }
+      await controller.selectLesson(otherLesson);
+      await controller.selectLesson(lesson);
+      await controller.selectProject(original);
+      controller
+        ..availableLessons = <Lesson>[lesson, otherLesson]
+        ..selectedProjectActivity = ProjectActivityState.inactive;
+    });
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open in VS Code'));
+    await tester.pump();
+    expect(pausingStore.refreshStarted.isCompleted, isTrue);
+    await tester.tap(find.widgetWithText(ListTile, otherLesson.displayName));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Original'));
+    await tester.pumpAndSettle();
+    expect(controller.selectedProject?.id, otherOriginal.id);
+
+    await tester.runAsync(() async {
+      pausingStore.resumeRefresh.complete();
+      await controller.launchFinished.future;
+    });
+    await tester.pumpAndSettle();
+
+    final Map<String, String> after = (await tester.runAsync(() async {
+      final Map<String, String> files = <String, String>{};
+      await for (final FileSystemEntity entity in otherOriginal.directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File) {
+          files[p.relative(entity.path, from: otherOriginal.directory.path)] =
+              base64Encode(await entity.readAsBytes());
+        }
+      }
+      return files;
+    }))!;
+    expect(pausingStore.restoredLessons, isNot(contains(otherLesson.id)));
+    expect(after, before);
+    expect(
+      await tester.runAsync(() => original.sourceFile.readAsString()),
+      await tester.runAsync(
+        () => File(p.join(lesson.directory.path, 'src', 'app.d')).readAsString(),
+      ),
+    );
+  });
 
   test(
-    'CONFIRM-01 Active blocks without or with Unknown authorization',
+    'SILENT-01 Active blocks refresh',
     () async {
       await prepare(
         states: const <ProjectActivityState>[ProjectActivityState.active],
@@ -144,15 +271,11 @@ void main() {
         ),
         throwsA(isA<RestoreException>()),
       );
-      await expectLater(
-        restoreUnknownAuthorized(),
-        throwsA(isA<RestoreException>()),
-      );
       expect(await original.sourceFile.readAsString(), 'active learner data\n');
     },
   );
 
-  test('CONFIRM-02 Inactive uses the normal restoration path', () async {
+  test('SILENT-02 Inactive uses the transactional refresh path', () async {
     await prepare(
       states: const <ProjectActivityState>[ProjectActivityState.inactive],
     );
@@ -171,18 +294,23 @@ void main() {
     expect(activity.calls, 2);
   });
 
-  testWidgets('CONFIRM-03 Unknown presents explicit warning confirmation', (
+  testWidgets('SILENT-03 Unknown opens without a dialog', (
     WidgetTester tester,
   ) async {
     await tester.runAsync(prepare);
     addTearDown(fixture.dispose);
-    final _ConfirmationController controller = _ConfirmationController(fixture);
+    final _RecordingController controller = _RecordingController(fixture);
     addTearDown(controller.dispose);
     controller
       ..selectedLesson = lesson
       ..selectedProject = original
       ..availableProjects = <Project>[original]
       ..selectedProjectActivity = ProjectActivityState.unknown;
+    await tester.runAsync(
+      () => original.sourceFile.writeAsString('different learner work\n'),
+    );
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
     );
@@ -190,14 +318,11 @@ void main() {
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Restore despite uncertain activity?'), findsOneWidget);
-    expect(find.textContaining('cannot verify'), findsWidgets);
-    expect(find.textContaining('discarded'), findsWidgets);
-    expect(find.text('Cancel'), findsOneWidget);
-    expect(find.text('Restore Anyway & Open'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(controller.restoreCalls, 1);
   });
 
-  testWidgets('CONFIRM-04 Cancel preserves Original and does not open', (
+  testWidgets('SILENT-04 Unknown request preserves Original and does not open', (
     WidgetTester tester,
   ) async {
     await tester.runAsync(prepare);
@@ -205,85 +330,113 @@ void main() {
     await tester.runAsync(
       () => original.sourceFile.writeAsString('keep unknown changes\n'),
     );
-    final _ConfirmationController controller = _ConfirmationController(fixture);
+    final _RecordingController controller = _RecordingController(fixture);
     addTearDown(controller.dispose);
     controller
       ..selectedLesson = lesson
       ..selectedProject = original
       ..availableProjects = <Project>[original]
       ..selectedProjectActivity = ProjectActivityState.unknown;
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
     );
 
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-
-    expect(controller.restoreCalls, 0);
+    expect(controller.restoreCalls, 1);
+    expect(find.byType(AlertDialog), findsNothing);
     expect(
       await tester.runAsync(() => original.sourceFile.readAsString()),
       'keep unknown changes\n',
     );
   });
 
-  testWidgets('CONFIRM-05 confirmation authorizes one Unknown attempt', (
+  testWidgets('SILENT-05 every Open requests a fresh refresh', (
     WidgetTester tester,
   ) async {
     await tester.runAsync(prepare);
     addTearDown(fixture.dispose);
-    final _ConfirmationController controller = _ConfirmationController(fixture);
+    final _RecordingController controller = _RecordingController(fixture);
     addTearDown(controller.dispose);
     controller
       ..selectedLesson = lesson
       ..selectedProject = original
       ..availableProjects = <Project>[original]
       ..selectedProjectActivity = ProjectActivityState.unknown;
+    await tester.runAsync(
+      () => original.sourceFile.writeAsString('different learner work\n'),
+    );
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
     );
 
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Restore Anyway & Open'));
+    controller.selectedProject = original;
+    controller.selectedProjectActivity = ProjectActivityState.unknown;
+    await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
 
-    expect(controller.unknownAuthorizations, <bool>[true]);
+    expect(controller.restoreCalls, 2);
+    expect(find.byType(AlertDialog), findsNothing);
     expect(controller.selectedProjectActivity, ProjectActivityState.unknown);
   });
 
-  test('CONFIRM-06 authorization never reclassifies Unknown', () async {
+  test('SILENT-06 Unknown remains unknown and blocks refresh', () async {
     await prepare();
     addTearDown(fixture.dispose);
+    await original.sourceFile.writeAsString('preserve unknown\n');
 
-    await restoreUnknownAuthorized();
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(isA<RestoreException>()),
+    );
 
     expect(store.latestActivityState, ProjectActivityState.unknown);
+    expect(await original.sourceFile.readAsString(), 'preserve unknown\n');
   });
 
-  test('CONFIRM-07 confirmed Unknown restores canonical source', () async {
+  test('SILENT-07 Unknown does not publish canonical source', () async {
     await prepare();
     addTearDown(fixture.dispose);
-    final String canonical = await File(
-      p.join(lesson.directory.path, 'src', 'app.d'),
-    ).readAsString();
     await original.sourceFile.writeAsString('discard this change\n');
 
-    final Project restored = await restoreUnknownAuthorized();
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(isA<RestoreException>()),
+    );
 
-    expect(await restored.sourceFile.readAsString(), canonical);
+    expect(await original.sourceFile.readAsString(), 'discard this change\n');
   });
 
-  test('CONFIRM-08 failed confirmed restore is atomic', () async {
-    await prepare(faults: _Fault());
+  test('SILENT-08 failed refresh is atomic', () async {
+    await prepare(
+      states: const <ProjectActivityState>[
+        ProjectActivityState.inactive,
+        ProjectActivityState.inactive,
+      ],
+      faults: _Fault(),
+    );
     addTearDown(fixture.dispose);
     await original.sourceFile.writeAsString('preserve after failure\n');
     await File(p.join(original.directory.path, 'learner.txt'))
         .writeAsString('preserve learner file\n');
 
     await expectLater(
-      restoreUnknownAuthorized(),
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
       throwsA(isA<RestoreException>()),
     );
 
@@ -297,7 +450,7 @@ void main() {
     );
   });
 
-  test('CONFIRM-09 confirmation is not remembered', () async {
+  test('SILENT-09 repeated Unknown requests never refresh', () async {
     await prepare(
       states: const <ProjectActivityState>[
         ProjectActivityState.unknown,
@@ -306,7 +459,13 @@ void main() {
     );
     addTearDown(fixture.dispose);
 
-    await restoreUnknownAuthorized();
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(isA<RestoreException>()),
+    );
     await expectLater(
       store.restoreDefinitiveSandbox(
         lesson,
@@ -317,11 +476,11 @@ void main() {
   });
 
   test(
-    'CONFIRM-10 Active discovered before replacement cannot be overridden',
+    'SILENT-10 Active discovered before replacement blocks publication',
     () async {
       await prepare(
         states: const <ProjectActivityState>[
-          ProjectActivityState.unknown,
+          ProjectActivityState.inactive,
           ProjectActivityState.active,
         ],
       );
@@ -331,7 +490,10 @@ void main() {
       );
 
       await expectLater(
-        restoreUnknownAuthorized(),
+        store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {},
+        ),
         throwsA(isA<RestoreException>()),
       );
 
@@ -342,7 +504,7 @@ void main() {
     },
   );
 
-  test('CONFIRM-11 existing Windows normal restoration is preserved', () async {
+  test('SILENT-11 existing Windows refresh and launch are preserved', () async {
     await prepare(
       states: const <ProjectActivityState>[ProjectActivityState.inactive],
     );
@@ -373,29 +535,31 @@ void main() {
     expect(controller.restoreFailure, isNull);
   });
 
-  testWidgets('CONFIRM-12 Cancel is the default focused choice', (
+  testWidgets('SILENT-12 Open Original adds no warning dialog', (
     WidgetTester tester,
   ) async {
     await tester.runAsync(prepare);
     addTearDown(fixture.dispose);
-    final _ConfirmationController controller = _ConfirmationController(fixture);
+    final _RecordingController controller = _RecordingController(fixture);
     addTearDown(controller.dispose);
     controller
       ..selectedLesson = lesson
       ..selectedProject = original
       ..availableProjects = <Project>[original]
       ..selectedProjectActivity = ProjectActivityState.unknown;
+    await tester.runAsync(
+      () => original.sourceFile.writeAsString('keep focused state\n'),
+    );
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
     );
 
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    final TextButton cancel = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, 'Cancel'),
-    );
-
-    expect(cancel.autofocus, isTrue);
-    expect(find.textContaining('activity remains uncertain'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('activity remains uncertain'), findsNothing);
+    expect(controller.restoreCalls, 1);
   });
 }

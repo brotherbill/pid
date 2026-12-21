@@ -399,6 +399,122 @@ void main() {
     ]);
   });
 
+  test(
+    'unchanged Linux configuration is not rewritten or replaced',
+    () async {
+      if (!Platform.isLinux) {
+        return;
+      }
+
+      final VsCodeIntegration integration = VsCodeIntegration(
+        platform: ToolPlatform.linux,
+      );
+      await integration.generateConfiguration(project, linuxReadyTools);
+
+      final File tasks = File(
+        p.join(project.directory.path, '.vscode', 'tasks.json'),
+      );
+      final File launch = File(
+        p.join(project.directory.path, '.vscode', 'launch.json'),
+      );
+      final Map<String, Object?> tasksJson =
+          jsonDecode(await tasks.readAsString()) as Map<String, Object?>;
+      final Map<String, Object?> launchJson =
+          jsonDecode(await launch.readAsString()) as Map<String, Object?>;
+      expect(tasksJson, <String, Object?>{
+        'version': '2.0.0',
+        'tasks': <Object?>[
+          <String, Object?>{
+            'label': 'Build hello_world',
+            'type': 'process',
+            'command': '/usr/bin/dmd',
+            'args': <Object?>[
+              '-g',
+              '-debug',
+              r'-of=${workspaceFolder}/hello_world',
+              r'${workspaceFolder}/src/app.d',
+            ],
+            'options': <String, Object?>{'cwd': r'${workspaceFolder}'},
+            'problemMatcher': <Object?>[],
+            'group': <String, Object?>{'kind': 'build', 'isDefault': true},
+          },
+        ],
+      });
+      expect(launchJson, <String, Object?>{
+        'version': '0.2.0',
+        'configurations': <Object?>[
+          <String, Object?>{
+            'name': 'Debug hello_world',
+            'type': 'cppdbg',
+            'request': 'launch',
+            'program': r'${workspaceFolder}/hello_world',
+            'args': <Object?>[],
+            'stopAtEntry': false,
+            'cwd': r'${workspaceFolder}',
+            'environment': <Object?>[],
+            'externalConsole': false,
+            'MIMode': 'gdb',
+            'miDebuggerPath': '/usr/bin/gdb',
+            'preLaunchTask': 'Build hello_world',
+          },
+        ],
+      });
+
+      final String tasksBefore = await tasks.readAsString();
+      final String launchBefore = await launch.readAsString();
+
+      final File tasksSnapshot = File(
+        p.join(project.directory.path, '.vscode', 'tasks.before-red.json'),
+      );
+      final File launchSnapshot = File(
+        p.join(project.directory.path, '.vscode', 'launch.before-red.json'),
+      );
+      final ProcessResult tasksLink = await Process.run(
+        'ln',
+        <String>['-T', tasks.path, tasksSnapshot.path],
+      );
+      final ProcessResult launchLink = await Process.run(
+        'ln',
+        <String>['-T', launch.path, launchSnapshot.path],
+      );
+      final ProcessResult tasksReadOnly = await Process.run(
+        'chmod',
+        <String>['0444', tasks.path],
+      );
+      final ProcessResult launchReadOnly = await Process.run(
+        'chmod',
+        <String>['0444', launch.path],
+      );
+      expect(tasksLink.exitCode, 0);
+      expect(launchLink.exitCode, 0);
+      expect(tasksReadOnly.exitCode, 0);
+      expect(launchReadOnly.exitCode, 0);
+      expect(
+        await FileSystemEntity.identical(tasks.path, tasksSnapshot.path),
+        isTrue,
+      );
+      expect(
+        await FileSystemEntity.identical(launch.path, launchSnapshot.path),
+        isTrue,
+      );
+
+      await integration.generateConfiguration(project, linuxReadyTools);
+
+      expect(
+        await FileSystemEntity.identical(tasks.path, tasksSnapshot.path),
+        isTrue,
+        reason: 'tasks.json must retain its existing inode',
+      );
+      expect(
+        await FileSystemEntity.identical(launch.path, launchSnapshot.path),
+        isTrue,
+        reason: 'launch.json must retain its existing inode',
+      );
+      expect(await tasks.readAsString(), tasksBefore);
+      expect(await launch.readAsString(), launchBefore);
+    },
+  );
+
   test('Linux tool inspection requires DMD, GDB, and both extensions', () async {
     final FakeLocator locator = FakeLocator(<String, String?>{
       'code': '/usr/bin/code',

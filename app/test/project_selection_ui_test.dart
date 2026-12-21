@@ -82,7 +82,7 @@ class _ProjectSelectionController extends PidController {
   Future<void> Function(String name)? createVariantHandler;
   Future<void> Function(String name)? renameVariantHandler;
   Future<void> Function()? launchHandler;
-  Future<void> Function(bool allowUnknown)? restoreHandler;
+  Future<void> Function()? restoreHandler;
   Future<bool> Function(String chapter)? chapterChangeHandler;
 
   @override
@@ -173,13 +173,13 @@ class _ProjectSelectionController extends PidController {
   }
 
   @override
-  Future<void> restoreOriginalAndOpen({bool allowUnknown = false}) async {
-    final Future<void> Function(bool)? handler = restoreHandler;
+  Future<void> restoreOriginalAndOpen() async {
+    final Future<void> Function()? handler = restoreHandler;
     if (handler != null) {
-      await handler(allowUnknown);
+      await handler();
       return;
     }
-    await super.restoreOriginalAndOpen(allowUnknown: allowUnknown);
+    await super.restoreOriginalAndOpen();
   }
 }
 
@@ -1726,23 +1726,26 @@ void main() {
     );
 
     testWidgets(
-      'Original context-menu Open uses unknown activity authorization',
+      'Original context-menu Open refreshes silently on unknown cached activity',
       (WidgetTester tester) async {
         final (Lesson, Project, Project) prepared =
             await prepareLessonWithVariant(
               tester,
               'c01_p227_a_context_original_unknown',
             );
+        await tester.runAsync(
+          () => prepared.$2.sourceFile.writeAsString('learner edit\n'),
+        );
         controller.selectedProject = prepared.$3;
         await pumpPage(tester);
         final Map<String, String> before = await snapshotTree(
           tester,
           fixture.root,
         );
-        final List<bool> authorizations = <bool>[];
-        controller.restoreHandler = (bool allowUnknown) async {
+        var restoreCalls = 0;
+        controller.restoreHandler = () async {
           expect(controller.selectedProject?.id, prepared.$2.id);
-          authorizations.add(allowUnknown);
+          restoreCalls++;
         };
 
         await openProjectContextMenu(tester, 'Original');
@@ -1754,26 +1757,16 @@ void main() {
         await tester.tap(contextMenuAction('Open in VS Code'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.text('Restore despite uncertain activity?'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Cancel'));
-        await tester.pumpAndSettle();
-        expect(authorizations, isEmpty);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(restoreCalls, 1);
         expect(controller.testVsCode.launchCount, 0);
         expect(await snapshotTree(tester, fixture.root), before);
 
         await openProjectContextMenu(tester, 'Original');
         await tester.tap(contextMenuAction('Open in VS Code'));
         await tester.pumpAndSettle();
-        expect(
-          find.text('Restore despite uncertain activity?'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Restore Anyway & Open'));
-        await tester.pumpAndSettle();
-        expect(authorizations, <bool>[true]);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(restoreCalls, 2);
         expect(controller.selectedProject?.id, prepared.$2.id);
         expect(controller.testVsCode.launchCount, 0);
 
@@ -1781,22 +1774,24 @@ void main() {
         controller.selectedProjectActivity = ProjectActivityState.active;
         await tester.tap(contextMenuAction('Open in VS Code'));
         await tester.pumpAndSettle();
-        expect(authorizations, <bool>[true]);
+        expect(restoreCalls, 2);
         expect(controller.testVsCode.launchCount, 0);
       },
     );
 
     testWidgets(
-      'Original Open restores without discard confirmation and blocks unsafe use',
+      'Original Open refreshes without confirmation and blocks unsafe use',
       (WidgetTester tester) async {
         final (Lesson, Project) prepared = await prepareRealLesson(
           tester,
           'c01_p223_a_context_original_open',
         );
+        await tester.runAsync(
+          () => prepared.$2.sourceFile.writeAsString('learner edit\n'),
+        );
         await pumpPage(tester);
         var restoreCalls = 0;
-        controller.restoreHandler = (bool allowUnknown) async {
-          expect(allowUnknown, isFalse);
+        controller.restoreHandler = () async {
           if (controller.selectedProjectActivity !=
               ProjectActivityState.active) {
             restoreCalls++;
@@ -1810,7 +1805,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(restoreCalls, 1);
         expect(controller.testVsCode.launchCount, 0);
-        expect(find.text('Restore Original Lesson?'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
 
         await openProjectContextMenu(tester, 'Original');
         expect(contextMenuItems(), findsNWidgets(2));
@@ -1889,7 +1884,7 @@ void main() {
         );
         var restoreCalls = 0;
         String? launchedId;
-        controller.restoreHandler = (bool allowUnknown) async {
+        controller.restoreHandler = () async {
           restoreCalls++;
         };
         controller.launchHandler = () async {
@@ -3311,7 +3306,7 @@ void main() {
         ..selectedProject = prepared.$2;
       makeReadyToLaunch();
       int restoreOperations = 0;
-      controller.restoreHandler = (bool allowUnknown) async {
+      controller.restoreHandler = () async {
         restoreOperations++;
       };
       await pumpPage(tester, size: const Size(1280, 500));
@@ -3359,9 +3354,14 @@ void main() {
         ..selectedProject = rediscovered.singleWhere(
           (Project project) => project.isOriginal,
         );
+      await tester.runAsync(
+        () => controller.selectedProject!.sourceFile.writeAsString(
+          'learner edit\n',
+        ),
+      );
       makeReadyToLaunch();
       int restoreOperations = 0;
-      controller.restoreHandler = (bool allowUnknown) async {
+      controller.restoreHandler = () async {
         restoreOperations++;
       };
       await pumpPage(tester, size: const Size(1280, 500));
@@ -3394,17 +3394,16 @@ void main() {
         tester,
         'c01_p094_a_double_original',
       );
+      await tester.runAsync(
+        () => prepared.$2.sourceFile.writeAsString('learner edit\n'),
+      );
       makeReadyToLaunch();
       controller
         ..availableProjects = <Project>[prepared.$2]
         ..selectedProject = prepared.$2
         ..selectedProjectActivity = ProjectActivityState.unknown;
-      int launchOperations = 0;
       int restoreOperations = 0;
-      controller.launchHandler = () async {
-        launchOperations++;
-      };
-      controller.restoreHandler = (bool allowUnknown) async {
+      controller.restoreHandler = () async {
         restoreOperations++;
       };
       await pumpPage(tester);
@@ -3412,11 +3411,8 @@ void main() {
       await tester.tap(tile('Original'));
       await tester.tap(tile('Original'));
       await tester.pumpAndSettle();
-      expect(find.text('Restore despite uncertain activity?'), findsOneWidget);
-      expect(launchOperations, 0);
-      expect(restoreOperations, 0);
-      await tester.tap(find.text('Restore Anyway & Open'));
-      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.testVsCode.launchCount, 0);
       expect(restoreOperations, 1);
     },
   );

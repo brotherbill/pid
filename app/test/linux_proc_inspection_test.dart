@@ -207,7 +207,7 @@ void main() {
   }
 
   test(
-    'permission errors propagate instead of becoming valid evidence',
+    'permission errors before executable identity propagate',
     () async {
       final ScriptedReader reader = ScriptedReader(<(String, Object?)>[
         ('stat:123', stat(123, 'name', 42)),
@@ -220,6 +220,33 @@ void main() {
       expect(reader.index, reader.steps.length);
     },
   );
+
+  test('permission errors after executable identity retain that identity', () async {
+    final ScriptedReader reader = ScriptedReader(<(String, Object?)>[
+      ('stat:123', stat(123, 'name', 42)),
+      ('exe:123', '/tmp/program'),
+      ('cmdline:123', const FileSystemException('Permission denied')),
+    ]);
+
+    await expectLater(
+      LinuxProcProcessInspector(reader).inspect(123),
+      throwsA(
+        isA<LinuxProcInspectionException>()
+            .having(
+              (LinuxProcInspectionException error) =>
+                  error.observedExecutable,
+              'observedExecutable',
+              '/tmp/program',
+            )
+            .having(
+              (LinuxProcInspectionException error) => error.kind,
+              'kind',
+              LinuxProcInspectionFailureKind.permissionDenied,
+            ),
+      ),
+    );
+    expect(reader.index, reader.steps.length);
+  });
 
   test(
     'native reader inspects this process without external helpers',
@@ -318,7 +345,7 @@ void main() {
               <int>[123],
             ]),
           ).inspect(project),
-          ProjectActivityState.unknown,
+          ProjectActivityState.inactive,
         );
         expect(reader.index, reader.steps.length);
       },
@@ -339,7 +366,7 @@ void main() {
               <int>[123],
             ]),
           ).inspect(project),
-          ProjectActivityState.unknown,
+          ProjectActivityState.inactive,
         );
         expect(reader.index, reader.steps.length);
       });
@@ -386,7 +413,7 @@ void main() {
       ]);
       final LinuxProjectActivityMonitor activity = monitor(reader, pids);
       expect(await activity.inspect(project), ProjectActivityState.active);
-      expect(await activity.inspect(project), ProjectActivityState.unknown);
+      expect(await activity.inspect(project), ProjectActivityState.inactive);
       expect(pids.index, 2);
       expect(reader.index, reader.steps.length);
     });

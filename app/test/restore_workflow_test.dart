@@ -46,6 +46,7 @@ class RecordingVsCode extends VsCodeIntegration {
   final Object? launchError;
   int configurationCount = 0;
   int launchCount = 0;
+  Project? launchedProject;
 
   @override
   Future<ToolStatus> inspectTools() async => const ToolStatus(
@@ -67,6 +68,7 @@ class RecordingVsCode extends VsCodeIntegration {
   @override
   Future<void> launch(Project project, {ToolStatus? tools}) async {
     launchCount++;
+    launchedProject = project;
     if (launchError != null) {
       throw launchError!;
     }
@@ -83,10 +85,37 @@ class BlockingProjectStore extends ProjectStore {
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project) prepareStagedProject,
-    bool allowUnknown = false,
+    Project? expectedOriginal,
   }) {
     started.complete();
     return result.future;
+  }
+}
+
+class PausingRefreshProjectStore extends ProjectStore {
+  PausingRefreshProjectStore(
+    super.repositoryRoot, {
+    required super.activityMonitor,
+  });
+
+  final Completer<void> refreshStarted = Completer<void>();
+  final Completer<void> resumeRefresh = Completer<void>();
+  final List<String> restoredLessons = <String>[];
+
+  @override
+  Future<Project> restoreDefinitiveSandbox(
+    Lesson lesson, {
+    required Future<void> Function(Project) prepareStagedProject,
+    Project? expectedOriginal,
+  }) async {
+    restoredLessons.add(lesson.id);
+    refreshStarted.complete();
+    await resumeRefresh.future;
+    return super.restoreDefinitiveSandbox(
+      lesson,
+      prepareStagedProject: prepareStagedProject,
+      expectedOriginal: expectedOriginal,
+    );
   }
 }
 
@@ -99,16 +128,14 @@ class RecordingRestoreProjectStore extends ProjectStore {
 
   final Project restoredProject;
   int restoreCalls = 0;
-  bool allowedUnknown = false;
 
   @override
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project) prepareStagedProject,
-    bool allowUnknown = false,
+    Project? expectedOriginal,
   }) async {
     restoreCalls++;
-    allowedUnknown = allowUnknown;
     await prepareStagedProject(restoredProject);
     return restoredProject;
   }
@@ -208,6 +235,93 @@ void main() {
     await fixture.dispose();
   });
 
+  test('opening A cannot refresh B selected during the transaction', () async {
+    final PausingRefreshProjectStore pausingStore =
+        PausingRefreshProjectStore(fixture.path, activityMonitor: activity);
+    final Lesson otherLesson = await fixture.addLesson('c01_p002_a_other');
+    final Project otherOriginal = await pausingStore.ensureDefinitiveSandbox(
+      otherLesson,
+    );
+    await definitive.sourceFile.writeAsString('A learner changes\n');
+    await otherOriginal.sourceFile.writeAsString('B learner changes\n');
+    final Map<String, String> beforeB = await snapshot(otherOriginal.directory);
+    final PidController controller = controllerFor(pausingStore);
+    addTearDown(controller.dispose);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    final Future<void> opening = controller.launchSelectedProject();
+    await pausingStore.refreshStarted.future;
+    await controller.selectLesson(otherLesson);
+    await controller.selectProject(otherOriginal);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+    pausingStore.resumeRefresh.complete();
+    await opening;
+
+    expect(await snapshot(otherOriginal.directory), beforeB);
+    expect(pausingStore.restoredLessons, <String>[lesson.id]);
+    expect(vsCode.launchedProject?.id, definitive.id);
+  });
+
+  test('changing selection during refresh never refreshes another lesson', () async {
+    final PausingRefreshProjectStore pausingStore =
+        PausingRefreshProjectStore(
+          fixture.path,
+          activityMonitor: activity,
+        );
+    final Lesson otherLesson = await fixture.addLesson(
+      'c01_p002_a_other_lesson',
+    );
+    final Project otherOriginal = await pausingStore.ensureDefinitiveSandbox(
+      otherLesson,
+    );
+    await definitive.sourceFile.writeAsString('lesson A edit\n');
+    await otherOriginal.sourceFile.writeAsString('lesson B learner work\n');
+    final Map<String, String> before = await snapshot(otherOriginal.directory);
+    final PidController controller = controllerFor(pausingStore);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    final Future<void> opening = controller.launchSelectedProject();
+    await pausingStore.refreshStarted.future;
+    await controller.selectLesson(otherLesson);
+    await controller.selectProject(otherOriginal);
+    pausingStore.resumeRefresh.complete();
+    await opening;
+
+    expect(pausingStore.restoredLessons, isNot(contains(otherLesson.id)));
+    expect(await snapshot(otherOriginal.directory), before);
+    controller.dispose();
+  });
+
+  test('inactive selection change cannot refresh project B', () async {
+    final PausingRefreshProjectStore pausingStore =
+        PausingRefreshProjectStore(fixture.path, activityMonitor: activity);
+    final Lesson otherLesson = await fixture.addLesson('c01_p002_a_other_lesson');
+    final Project otherOriginal = await pausingStore.ensureDefinitiveSandbox(
+      otherLesson,
+    );
+    await definitive.sourceFile.writeAsString('project A learner work\n');
+    await otherOriginal.sourceFile.writeAsString('project B learner work\n');
+    final Map<String, String> beforeA = await snapshot(definitive.directory);
+    final Map<String, String> beforeB = await snapshot(otherOriginal.directory);
+    final PidController controller = controllerFor(pausingStore);
+    addTearDown(controller.dispose);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+
+    final Future<void> opening = controller.launchSelectedProject();
+    await pausingStore.refreshStarted.future;
+    await controller.selectLesson(otherLesson);
+    await controller.selectProject(otherOriginal);
+    controller.selectedProjectActivity = ProjectActivityState.inactive;
+    pausingStore.resumeRefresh.complete();
+    await opening;
+
+    expect(pausingStore.restoredLessons, isNot(contains(otherLesson.id)));
+    expect(await snapshot(otherOriginal.directory), beforeB);
+    expect(pausingStore.restoredLessons, <String>[lesson.id]);
+    expect(vsCode.launchCount, 1);
+    expect(await snapshot(definitive.directory), isNot(beforeA));
+  });
+
   test(
     'restore eligibility permits unknown definitive project request',
     () async {
@@ -231,7 +345,7 @@ void main() {
   );
 
   test(
-    'restoration replaces modified source and preserves unrelated files',
+    'restoration replaces modified source and removes stale files',
     () async {
       final String authoritativeSource = await File(
         p.join(lesson.directory.path, 'src', 'app.d'),
@@ -248,7 +362,7 @@ void main() {
       );
 
       expect(await restored.sourceFile.readAsString(), authoritativeSource);
-      expect(await extraFile.readAsString(), 'remove me\n');
+      expect(await extraFile.exists(), isFalse);
     },
   );
 
@@ -286,6 +400,36 @@ void main() {
     expect(persisted.first.id, definitive.id);
     expect(persisted.first.createdAt, definitive.createdAt);
     expect(persisted.first.kind, ProjectKind.definitive);
+  });
+
+  test('stale captured Original identity cannot be refreshed', () async {
+    final Map<String, String> before = await snapshot(definitive.directory);
+    final Project stale = Project(
+      id: 'different-original',
+      name: definitive.name,
+      originLessonId: definitive.originLessonId,
+      createdAt: definitive.createdAt,
+      kind: ProjectKind.definitive,
+      directory: definitive.directory,
+      isOriginal: true,
+    );
+
+    await expectLater(
+      store.restoreDefinitiveSandbox(
+        lesson,
+        expectedOriginal: stale,
+        prepareStagedProject: (_) async {},
+      ),
+      throwsA(
+        isA<RestoreException>().having(
+          (RestoreException error) => error.sandboxUnchanged,
+          'sandboxUnchanged',
+          isTrue,
+        ),
+      ),
+    );
+
+    expect(await snapshot(definitive.directory), before);
   });
 
   test(
@@ -451,7 +595,7 @@ void main() {
     expect(controller.selectedProjectActivity, ProjectActivityState.active);
   });
 
-  test('GUIDED-04..09 Original open restores before launching', () async {
+  test('GUIDED-04..09 Original open refreshes before launching', () async {
     final RecordingRestoreProjectStore recording = RecordingRestoreProjectStore(
       fixture.path,
       activityMonitor: activity,

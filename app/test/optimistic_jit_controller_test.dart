@@ -321,7 +321,7 @@ void main() {
     expect(harness.controller.error, isNull);
   });
 
-  testWidgets('unknown activity still permits requesting restoration', (
+  testWidgets('unknown cached activity permits a fresh silent refresh check', (
     WidgetTester tester,
   ) async {
     final Project project = (await tester.runAsync(
@@ -345,10 +345,10 @@ void main() {
     expect(restore.onPressed, isNotNull);
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    expect(find.text('Restore despite uncertain activity?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(harness.vsCode.inspectionCalls, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(harness.activity.calls, 2);
+    expect(harness.vsCode.inspectionCalls, 1);
+    expect(harness.vsCode.launchCalls, 1);
   });
 
   test(

@@ -536,6 +536,10 @@ class PidController extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      final Lesson? lesson = selectedLesson;
+      if (lesson == null || project.originLessonId != lesson.id) {
+        return;
+      }
       await restoreOriginalAndOpen();
       return;
     }
@@ -665,12 +669,26 @@ class PidController extends ChangeNotifier {
     }
   }
 
-  Future<void> restoreOriginalAndOpen({bool allowUnknown = false}) async {
+  Future<void> restoreOriginalAndOpen() async {
     final Project? selected = selectedProject;
     final Lesson? lesson = selectedLesson;
-    if (!canRestoreOriginal || selected == null || lesson == null) {
+    if (!canRestoreOriginal ||
+        selected == null ||
+        lesson == null ||
+        selected.originLessonId != lesson.id) {
       return;
     }
+    await _restoreOriginalAndOpen(selected, lesson);
+  }
+
+  Future<void> _restoreOriginalAndOpen(
+    Project selected,
+    Lesson lesson,
+  ) async {
+    bool isCurrentSelection() =>
+        tab == LessonTab.pidLessons &&
+        selectedLesson?.id == lesson.id &&
+        selectedProject?.id == selected.id;
 
     busy = true;
     error = null;
@@ -685,37 +703,47 @@ class PidController extends ChangeNotifier {
     Project? restored;
     ToolStatus? launchTools;
     try {
-      restored = await projects.restoreDefinitiveSandbox(
+      final Project published = await projects.restoreDefinitiveSandbox(
         lesson,
-        allowUnknown: allowUnknown,
+        expectedOriginal: selected,
         prepareStagedProject: (Project stagedProject) async {
           final ToolStatus tools = await _ensureTools();
           launchTools = tools;
           await vsCode.generateConfiguration(stagedProject, tools);
         },
       );
-      availableProjects = await projects.discoverProjects(lesson);
-      _rememberProjects(lesson.id, availableProjects);
-      selectedProject = restored;
-      selectedProjectActivity = allowUnknown
-          ? ProjectActivityState.unknown
-          : ProjectActivityState.inactive;
+      restored = published;
+      if (isCurrentSelection()) {
+        availableProjects = availableProjects
+            .map(
+              (Project project) =>
+                  project.id == published.id ? published : project,
+            )
+            .toList(growable: false);
+        _rememberProjects(lesson.id, availableProjects);
+        selectedProject = published;
+        selectedProjectActivity = ProjectActivityState.inactive;
+      }
       _restoreState = _RestoreWorkflowState.opening;
       status = 'Lesson restored successfully.\nOpening in VS Code…';
       notifyListeners();
-      await vsCode.launch(restored, tools: launchTools);
-      selectedProjectActivity = ProjectActivityState.active;
+      await vsCode.launch(published, tools: launchTools);
+      if (isCurrentSelection()) {
+        selectedProjectActivity = ProjectActivityState.active;
+      }
     } catch (caught) {
       if (restored == null) {
         final ProjectActivityState? activity = projects.latestActivityState;
-        selectedProjectActivity = activity ?? ProjectActivityState.unknown;
-        activityDiagnostic = activity == null
-            ? null
-            : projects.latestActivityDiagnostic;
-        if (activity == null) {
-          activityInspectionFailure = _errorDetail(caught);
+        if (isCurrentSelection()) {
+          selectedProjectActivity = activity ?? ProjectActivityState.unknown;
+          activityDiagnostic = activity == null
+              ? null
+              : projects.latestActivityDiagnostic;
+          if (activity == null) {
+            activityInspectionFailure = _errorDetail(caught);
+          }
+          activityDiagnosticVisible = false;
         }
-        activityDiagnosticVisible = false;
         if (caught is RestoreException && !caught.sandboxUnchanged) {
           restoreFailure =
               'Restore failed.\n'

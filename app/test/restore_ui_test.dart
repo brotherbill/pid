@@ -35,7 +35,6 @@ class RestoreUiController extends PidController {
   bool skipRestorationForTest = false;
   int restorationCalls = 0;
   int launchCalls = 0;
-  final List<bool> restoreUnknownAuthorizations = <bool>[];
 
   @override
   Future<void> refreshTools() async {
@@ -50,11 +49,10 @@ class RestoreUiController extends PidController {
   }
 
   @override
-  Future<void> restoreOriginalAndOpen({bool allowUnknown = false}) async {
+  Future<void> restoreOriginalAndOpen() async {
     restorationCalls++;
-    restoreUnknownAuthorizations.add(allowUnknown);
     if (!skipRestorationForTest) {
-      await super.restoreOriginalAndOpen(allowUnknown: allowUnknown);
+      await super.restoreOriginalAndOpen();
     }
   }
 
@@ -468,7 +466,7 @@ void main() {
     expect(await marker.readAsString(), 'preserve me\n');
   });
 
-  testWidgets('cancel confirmation performs no restore', (
+  testWidgets('Open Original performs no UI confirmation', (
     WidgetTester tester,
   ) async {
     final Lesson lesson = RestoreUiController.lesson(fixture);
@@ -504,24 +502,13 @@ void main() {
     );
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    expect(find.text('Restore despite uncertain activity?'), findsOneWidget);
-    expect(
-      find.text(
-        'PiD cannot verify whether VS Code or the project debugger is closed; activity remains uncertain.\n\n'
-        'Changes to the Original lesson files will be discarded. '
-        'Unrelated learner-created files and saved projects will be preserved.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Restore Anyway & Open'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
 
     expect(await tester.runAsync(() => _snapshot(project.directory)), before);
     expect(controller.restorationCalls, 0);
   });
 
-  testWidgets('confirmation invokes the existing restoration workflow', (
+  testWidgets('Open Original delegates silently to the controller', (
     WidgetTester tester,
   ) async {
     final Lesson lesson = RestoreUiController.lesson(fixture);
@@ -538,14 +525,13 @@ void main() {
     );
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Restore Anyway & Open'));
-    await tester.pumpAndSettle();
 
-    expect(controller.restorationCalls, 1);
-    expect(controller.restoreUnknownAuthorizations, <bool>[true]);
+    expect(controller.launchCalls, 1);
+    expect(controller.restorationCalls, 0);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('confirmation defaults keyboard focus to Cancel', (
+  testWidgets('Open Original does not add a warning dialog', (
     WidgetTester tester,
   ) async {
     final Lesson lesson = RestoreUiController.lesson(fixture);
@@ -568,10 +554,7 @@ void main() {
     await tester.tap(find.text('Open in VS Code'));
     await tester.pumpAndSettle();
 
-    final TextButton cancel = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, 'Cancel'),
-    );
-    expect(cancel.autofocus, isTrue);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
   testWidgets('restore progress disables controls and displays exact text', (

@@ -206,11 +206,13 @@ class LinuxProcInspectionException implements Exception {
     this.pid,
     this.reason, {
     this.kind = LinuxProcInspectionFailureKind.unavailable,
+    this.observedExecutable,
   });
 
   final int pid;
   final String reason;
   final LinuxProcInspectionFailureKind kind;
+  final String? observedExecutable;
 
   @override
   String toString() => 'Process $pid: $reason';
@@ -222,6 +224,21 @@ class LinuxProcProcessInspector {
   final ProcFilesystemReader reader;
 
   bool _isStopped(String state) => state == 'T' || state == 't';
+
+  LinuxProcInspectionFailureKind _failureKind(FileSystemException error) {
+    final String message = '${error.message} ${error.osError?.message ?? ''}'
+        .toLowerCase();
+    if (error.osError?.errorCode == 13 ||
+        message.contains('permission denied')) {
+      return LinuxProcInspectionFailureKind.permissionDenied;
+    }
+    if (error.osError?.errorCode == 2 ||
+        message.contains('no such file') ||
+        message.contains('does not exist')) {
+      return LinuxProcInspectionFailureKind.processDisappeared;
+    }
+    return LinuxProcInspectionFailureKind.unavailable;
+  }
 
   Future<_TracerPidObservation> _readTracerPid(int pid) async {
     try {
@@ -295,8 +312,19 @@ class LinuxProcProcessInspector {
         ? await _readTracerPid(pid)
         : null;
     final String? executable = await reader.readExe(pid);
-    final String? cmdline = await reader.readCmdline(pid);
-    final String? cwd = await reader.readCwd(pid);
+    final String? cmdline;
+    final String? cwd;
+    try {
+      cmdline = await reader.readCmdline(pid);
+      cwd = await reader.readCwd(pid);
+    } on FileSystemException catch (error) {
+      throw LinuxProcInspectionException(
+        pid,
+        'process evidence became inaccessible',
+        kind: _failureKind(error),
+        observedExecutable: executable,
+      );
+    }
     if (executable == null || executable.isEmpty) {
       throw LinuxProcInspectionException(
         pid,
@@ -309,6 +337,7 @@ class LinuxProcProcessInspector {
         pid,
         'missing command-line evidence',
         kind: LinuxProcInspectionFailureKind.missingCommandLine,
+        observedExecutable: executable,
       );
     }
     if (cwd == null || cwd.isEmpty) {
@@ -316,6 +345,7 @@ class LinuxProcProcessInspector {
         pid,
         'missing working-directory evidence',
         kind: LinuxProcInspectionFailureKind.unavailable,
+        observedExecutable: executable,
       );
     }
     if (cmdline.isNotEmpty && !cmdline.endsWith('\u0000')) {
@@ -323,15 +353,28 @@ class LinuxProcProcessInspector {
         pid,
         'malformed command-line record',
         kind: LinuxProcInspectionFailureKind.malformedRecord,
+        observedExecutable: executable,
       );
     }
-    final String? finalExecutable = await reader.readExe(pid);
-    final String? finalCmdline = await reader.readCmdline(pid);
-    final String? finalCwd = await reader.readCwd(pid);
-    final _TracerPidObservation? lastTracer = firstStopped
-        ? await _readTracerPid(pid)
-        : null;
-    final String? lastStat = await reader.readStat(pid);
+    final String? finalExecutable;
+    final String? finalCmdline;
+    final String? finalCwd;
+    final _TracerPidObservation? lastTracer;
+    final String? lastStat;
+    try {
+      finalExecutable = await reader.readExe(pid);
+      finalCmdline = await reader.readCmdline(pid);
+      finalCwd = await reader.readCwd(pid);
+      lastTracer = firstStopped ? await _readTracerPid(pid) : null;
+      lastStat = await reader.readStat(pid);
+    } on FileSystemException catch (error) {
+      throw LinuxProcInspectionException(
+        pid,
+        'process identity evidence became inaccessible',
+        kind: _failureKind(error),
+        observedExecutable: executable,
+      );
+    }
     final LinuxProcStatRecord? last = lastStat == null
         ? null
         : parser.parse(lastStat, expectedPid: pid);
@@ -340,6 +383,7 @@ class LinuxProcProcessInspector {
         pid,
         'process disappeared during final identity check',
         kind: LinuxProcInspectionFailureKind.processDisappeared,
+        observedExecutable: executable,
       );
     }
     if (last == null) {
@@ -347,6 +391,7 @@ class LinuxProcProcessInspector {
         pid,
         'malformed final stat',
         kind: LinuxProcInspectionFailureKind.malformedRecord,
+        observedExecutable: executable,
       );
     }
     if (first.startTimeTicks != last.startTimeTicks) {
@@ -354,6 +399,7 @@ class LinuxProcProcessInspector {
         pid,
         'PID start identity changed',
         kind: LinuxProcInspectionFailureKind.pidReused,
+        observedExecutable: executable,
       );
     }
     if (executable != finalExecutable ||
@@ -363,6 +409,7 @@ class LinuxProcProcessInspector {
         pid,
         'process identity changed during inspection',
         kind: LinuxProcInspectionFailureKind.contradictoryObservations,
+        observedExecutable: executable,
       );
     }
     LinuxProcInspectionFailureKind? debuggerFailure;
@@ -571,6 +618,15 @@ class LinuxProjectActivityMonitor
             'Process arguments do not prove which workspace is currently open.',
         nextAction:
             'Verify that the project workspace is closed before restoring.',
+      ),
+      'DIAG-12' => ProjectActivityDiagnostic(
+        code: code,
+        classification: classification,
+        summary: 'No Original-specific activity was verified.',
+        evidence: const <String>[
+          'Process inspection completed without a verified project executable or lineage.',
+        ],
+        nextAction: 'The Original sandbox may be refreshed.',
       ),
       _ => throw ArgumentError.value(code, 'code', 'Unknown diagnostic code'),
     };
@@ -863,40 +919,85 @@ class LinuxProjectActivityMonitor
       _reader,
     );
     String? failureCode;
-    bool vscodeRunning = false;
     final List<LinuxProcessSnapshot> snapshots = <LinuxProcessSnapshot>[];
     bool directActivity = false;
     for (final int pid in pids) {
       try {
         final LinuxProcessSnapshot process = await inspector.inspect(pid);
         snapshots.add(process);
-        if (process.debuggerFailure != null) {
-          failureCode ??= _diagnosticCodeForFailure(process.debuggerFailure!);
-        }
         final String executable = _stripDeleted(process.executable);
-        final String executableName = p.posix
-            .basename(executable)
-            .toLowerCase();
-        if (executableName == 'code' || executableName == 'code-insiders') {
-          vscodeRunning = true;
-        }
-        if (p.posix.normalize(executable) == projectExecutable) {
+        final bool matchingOriginal =
+            p.posix.normalize(executable) == projectExecutable;
+        if (matchingOriginal) {
           directActivity = true;
         }
-        if (process.tracerPid != null && process.tracerPid! > 0) {
+        final bool retainedOriginal = _hasRetainedOriginalLineage(
+          lineage,
+          pid,
+        );
+        final _LinuxProcessIdentity identity = _LinuxProcessIdentity(
+          process.stat.pid,
+          process.stat.startTimeTicks,
+        );
+        final bool retainedOriginalRoot =
+            retainedOriginal &&
+            (lineage.rootsByProcess[identity]?.contains(identity) ?? false);
+        if (retainedOriginalRoot && !matchingOriginal) {
+          failureCode ??= 'DIAG-09';
+        }
+        if (!process.parentPidStable &&
+            (retainedOriginal || matchingOriginal)) {
+          failureCode ??= 'DIAG-09';
+        }
+        final _LinuxProcessIdentity? previousIdentity =
+            lineage.knownIdentityByPid[process.stat.pid];
+        final int? previousGeneration =
+            lineage.knownPidGeneration[process.stat.pid];
+        final int? previousParentPid =
+            lineage.parentPidByProcess[identity];
+        if (retainedOriginal &&
+            previousParentPid != null &&
+            previousParentPid != process.stat.parentPid) {
+          failureCode ??= 'DIAG-09';
+        }
+        if (previousIdentity != null &&
+            previousIdentity != identity &&
+            previousGeneration != null &&
+            lineage.generation - previousGeneration <=
+                _lineageRetentionScans &&
+            (retainedOriginal || matchingOriginal)) {
+          failureCode ??= 'DIAG-05';
+        }
+        if (process.debuggerFailure != null &&
+            (retainedOriginal || matchingOriginal)) {
+          failureCode ??= _diagnosticCodeForFailure(process.debuggerFailure!);
+        }
+        if (process.tracerPid != null &&
+            process.tracerPid! > 0 &&
+            (retainedOriginal || matchingOriginal)) {
           if (process.tracerPid == process.stat.pid) {
             failureCode ??= 'DIAG-09';
           }
         }
       } on LinuxProcInspectionException catch (error) {
-        failureCode ??= _diagnosticCodeForFailure(error.kind);
+        if (_hasRetainedOriginalLineage(lineage, pid) ||
+            _isOriginalExecutable(
+              error.observedExecutable,
+              projectExecutable,
+            )) {
+          failureCode ??= _diagnosticCodeForFailure(error.kind);
+        }
       } on FileSystemException catch (error) {
-        failureCode ??= _diagnosticCodeForFileSystemError(
-          error,
-          processEntry: true,
-        );
+        if (_hasRetainedOriginalLineage(lineage, pid)) {
+          failureCode ??= _diagnosticCodeForFileSystemError(
+            error,
+            processEntry: true,
+          );
+        }
       } on FormatException {
-        failureCode ??= 'DIAG-06';
+        if (_hasRetainedOriginalLineage(lineage, pid)) {
+          failureCode ??= 'DIAG-06';
+        }
       }
     }
     final Map<int, LinuxProcessSnapshot> snapshotsByPid =
@@ -910,7 +1011,13 @@ class LinuxProjectActivityMonitor
       final LinuxProcessSnapshot? tracer = snapshotsByPid[tracerPid];
       if (tracer == null ||
           tracer.stat.startTimeTicks != process.tracerStartTimeTicks) {
-        failureCode ??= 'DIAG-04';
+        final bool originalRelevant =
+            _hasRetainedOriginalLineage(lineage, process.stat.pid) ||
+            p.posix.normalize(_stripDeleted(process.executable)) ==
+                projectExecutable;
+        if (originalRelevant) {
+          failureCode ??= 'DIAG-04';
+        }
       }
     }
     final Set<_LinuxProcessIdentity> relevantProcesses = _recordLineage(
@@ -919,7 +1026,7 @@ class LinuxProjectActivityMonitor
       snapshots,
       projectExecutable,
     );
-    if (directActivity || relevantProcesses.isNotEmpty) {
+    if (directActivity) {
       return _complete('DIAG-01', ProjectActivityState.active);
     }
     if (failureCode != null) {
@@ -928,11 +1035,23 @@ class LinuxProjectActivityMonitor
       );
       return _complete(failureCode, ProjectActivityState.unknown);
     }
-    if (vscodeRunning) {
-      return _complete('DIAG-11', ProjectActivityState.unknown);
+    if (relevantProcesses.isNotEmpty) {
+      return _complete('DIAG-01', ProjectActivityState.active);
     }
-    return _complete('DIAG-10', ProjectActivityState.unknown);
+    return _complete('DIAG-12', ProjectActivityState.inactive);
   }
+
+  bool _hasRetainedOriginalLineage(_ProjectLineageState lineage, int pid) {
+    final _LinuxProcessIdentity? identity = lineage.knownIdentityByPid[pid];
+    return identity != null &&
+        (lineage.rootsByProcess[identity] ??
+                const <_LinuxProcessIdentity>{})
+            .isNotEmpty;
+  }
+
+  bool _isOriginalExecutable(String? observed, String projectExecutable) =>
+      observed != null &&
+      p.posix.normalize(_stripDeleted(observed)) == projectExecutable;
 }
 
 class WindowsProjectActivityMonitor implements ProjectActivityMonitor {

@@ -125,11 +125,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_preserveListsDuringLaunch || !controller.canLaunch) {
       return;
     }
-    if (controller.activeSelectedProject?.isOriginal == true &&
-        controller.selectedProjectActivity == ProjectActivityState.unknown) {
-      await _confirmRestore(controller);
-      return;
-    }
     setState(() {
       _preserveListsDuringLaunch = true;
     });
@@ -859,48 +854,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       ),
     );
-  }
-
-  Future<void> _confirmRestore(PidController controller) async {
-    final bool uncertain =
-        controller.selectedProjectActivity == ProjectActivityState.unknown;
-    final bool? confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: Text(
-            uncertain
-                ? 'Restore despite uncertain activity?'
-                : 'Restore Original Lesson?',
-          ),
-          content: SelectableText(
-            uncertain
-                ? 'PiD cannot verify whether VS Code or the project debugger is closed; activity remains uncertain.\n\n'
-                      'Changes to the Original lesson files will be discarded. '
-                      'Unrelated learner-created files and saved projects will be preserved.'
-                : 'Changes to original lesson files will be permanently lost.\n'
-                      'Unrelated learner-created files will be preserved.\n'
-                      'Saved projects will not be affected.',
-          ),
-          actions: <Widget>[
-            TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(
-                uncertain ? 'Restore Anyway & Open' : 'Restore & Open',
-              ),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed == true) {
-      await controller.restoreOriginalAndOpen(allowUnknown: uncertain);
-    }
   }
 
   Future<void> _showVariantNameDialog(

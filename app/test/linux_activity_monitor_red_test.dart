@@ -223,6 +223,28 @@ class WindowsCodeLocator implements ExecutableLocator {
   Future<String?> locate(String command) async => path;
 }
 
+class RecordingLinuxVsCode extends VsCodeIntegration {
+  RecordingLinuxVsCode() : super(platform: ToolPlatform.linux);
+
+  int configurations = 0;
+  int launches = 0;
+  Project? launchedProject;
+
+  @override
+  Future<void> generateConfiguration(
+    Project project,
+    ToolStatus tools,
+  ) async {
+    configurations++;
+  }
+
+  @override
+  Future<void> launch(Project project, {ToolStatus? tools}) async {
+    launches++;
+    launchedProject = project;
+  }
+}
+
 class _RelProcessEvidence {
   const _RelProcessEvidence({
     required this.pid,
@@ -555,7 +577,7 @@ void main() {
 
       expect(
         await monitor(proc, inspector).inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(disappeared, isTrue);
       expect(proc.operations, <String>['stat:123']);
@@ -581,7 +603,7 @@ void main() {
 
       expect(
         await monitor(proc, inspector).inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(disappeared, isTrue);
       expect(proc.operations, initialObservation);
@@ -851,7 +873,7 @@ void main() {
       );
       final LinuxProjectActivityMonitor activity = monitor(proc, inspector);
 
-      expect(await activity.inspect(project), ProjectActivityState.unknown);
+      expect(await activity.inspect(project), ProjectActivityState.inactive);
       expect(await activity.inspect(project), ProjectActivityState.active);
       expect(inspector.operations, <String>['listPids', 'listPids']);
       expect(proc.operations, completeObservation);
@@ -876,6 +898,7 @@ void main() {
     String cwd = '/tmp',
     int statPid = 123,
     int startTime = 42,
+    void Function(String operation, int occurrence)? onOperation,
   }) {
     final String stat = _statRecord(statPid, 'code', 'S', startTime);
     return ScriptedProcFilesystemReader(
@@ -891,6 +914,7 @@ void main() {
       cwdResponses: <int, List<String?>>{
         123: <String?>[cwd, cwd],
       },
+      onOperation: onOperation,
     );
   }
 
@@ -966,7 +990,7 @@ void main() {
 
       expect(
         await evidenceMonitor(proc, inspector).inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(inspector.operations, <String>['listPids']);
       expect(
@@ -1059,7 +1083,7 @@ void main() {
 
     expect(
       await evidenceMonitor(proc, inspector).inspect(project),
-      ProjectActivityState.unknown,
+      ProjectActivityState.inactive,
     );
     expect(inspector.operations, <String>['listPids']);
     expect(proc.observations, <(String, Object?)>[
@@ -1153,7 +1177,7 @@ void main() {
 
     expect(
       await evidenceMonitor(proc, inspector).inspect(target),
-      ProjectActivityState.unknown,
+      ProjectActivityState.inactive,
     );
     expect(inspector.operations, <String>['listPids']);
     expect(
@@ -1190,7 +1214,7 @@ void main() {
   );
 
   test(
-    'EVID-11: unrelated executable evidence cannot establish Inactive',
+    'EVID-11: complete unrelated executable evidence establishes Inactive',
     () async {
       const String executable = '/usr/bin/other';
       const String cmdline = 'other\u0000';
@@ -1202,7 +1226,7 @@ void main() {
 
       expect(
         await evidenceMonitor(proc, inspector).inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(inspector.operations, <String>['listPids']);
       expect(
@@ -1212,27 +1236,60 @@ void main() {
     },
   );
 
-  test(
-    'EVID-12: VS Code workspace argument matches project',
-    () {},
-    skip:
-        'BLOCKED: approved VS Code workspace argument semantics are unresolved',
-  );
-  test(
-    'EVID-13: VS Code cwd argument matches project',
-    () {},
-    skip: 'BLOCKED: whether VS Code cwd establishes project identity is unresolved',
-  );
-  test(
-    'EVID-14: VS Code argument is a parent directory',
-    () {},
-    skip: 'BLOCKED: parent-directory versus exact-workspace matching is unresolved',
-  );
+  test('EVID-12: VS Code project argument is not execution activity', () async {
+    final ScriptedProcFilesystemReader proc = completeEvidence(
+      executable: '/usr/bin/code',
+      cmdline: 'code\u0000${project.directory.path}\u0000',
+      cwd: project.directory.path,
+    );
+
+    expect(
+      await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+      ProjectActivityState.inactive,
+    );
+  });
+
+  test('EVID-13: VS Code project cwd is not execution activity', () async {
+    final ScriptedProcFilesystemReader proc = completeEvidence(
+      executable: '/usr/bin/code',
+      cmdline: 'code\u0000',
+      cwd: project.directory.path,
+    );
+
+    expect(
+      await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+      ProjectActivityState.inactive,
+    );
+  });
+
+  test('EVID-14: parent-directory VS Code argument is unrelated', () async {
+    final ScriptedProcFilesystemReader proc = completeEvidence(
+      executable: '/usr/bin/code',
+      cmdline:
+          'code\u0000${p.posix.dirname(project.directory.path)}\u0000',
+      cwd: p.posix.dirname(project.directory.path),
+    );
+
+    expect(
+      await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+      ProjectActivityState.inactive,
+    );
+  });
+
   test(
     'EVID-15: unrelated VS Code workspace is inactive',
-    () {},
-    skip:
-        'BLOCKED: approved VS Code workspace identity semantics are unresolved',
+    () async {
+      final ScriptedProcFilesystemReader proc = completeEvidence(
+        executable: '/usr/bin/code',
+        cmdline: 'code\u0000/home/bb/dev/repos/unrelated\u0000',
+        cwd: '/home/bb/dev/repos/unrelated',
+      );
+
+      expect(
+        await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+        ProjectActivityState.inactive,
+      );
+    },
   );
 
   test(
@@ -1250,7 +1307,7 @@ void main() {
 
       expect(
         await evidenceMonitor(proc, inspector).inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(inspector.operations, <String>['listPids']);
       expect(
@@ -1542,38 +1599,27 @@ void main() {
     );
   });
 
-  test('SAFE-03: disappearance before stat fails closed', () async {
-    await expectRestoreBlocked(
-      id: 'SAFE-03',
-      pids: const <int>[123],
-      beforeRestore: ProjectActivityState.unknown,
-      atRestore: ProjectActivityState.unknown,
-      readerForProject: (_) =>
-          ScriptedProcFilesystemReader(stats: const <int, String?>{123: null}),
-      expectedObservations: (_) =>
-          twice(<(String, Object?)>[('stat:123', null)]),
+  test('SAFE-03: disappearance without Original relevance is Inactive', () async {
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(stats: const <int, String?>{123: null}),
+      evidenceInspector(),
     );
+
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
   });
 
-  test('SAFE-04: missing executable evidence fails closed', () async {
-    await expectRestoreBlocked(
-      id: 'SAFE-04',
-      pids: const <int>[123],
-      beforeRestore: ProjectActivityState.unknown,
-      atRestore: ProjectActivityState.unknown,
-      readerForProject: (Project target) => ScriptedProcFilesystemReader(
+  test('SAFE-04: unrelated missing executable evidence is Inactive', () async {
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(
         stats: <int, String?>{123: _statRecord(123, 'code', 'S', 42)},
         exes: const <int, String?>{123: null},
-        cmdlines: <int, String?>{123: '${target.name}\u0000'},
+        cmdlines: const <int, String?>{123: 'unrelated\u0000'},
         cwds: const <int, String?>{123: '/tmp'},
       ),
-      expectedObservations: (Project target) => twice(<(String, Object?)>[
-        ('stat:123', _statRecord(123, 'code', 'S', 42)),
-        ('exe:123', null),
-        ('cmdline:123', '${target.name}\u0000'),
-        ('cwd:123', '/tmp'),
-      ]),
+      evidenceInspector(),
     );
+
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
   });
 
   test('SAFE-05: missing command line evidence fails closed', () async {
@@ -1597,30 +1643,237 @@ void main() {
     );
   });
 
-  test(
-    'SAFE-06: unrelated processes cannot prove workspace inactivity',
-    () {},
-    skip: 'BLOCKED: proc evidence has no authoritative coverage of current VS Code workspaces; Inactive cannot be established.',
-  );
+  test('SAFE-06: complete unrelated process evidence is Inactive', () async {
+    final ScriptedProcFilesystemReader proc = completeEvidence(
+      executable: '/usr/bin/code',
+      cmdline: 'code\u0000/home/bb/dev/repos/unrelated\u0000',
+      cwd: '/home/bb/dev/repos/unrelated',
+    );
 
-  test(
-    'SAFE-07: empty process scan cannot prove workspace inactivity',
-    () {},
-    skip: 'BLOCKED: an empty proc scan does not authoritatively establish that the project workspace is closed.',
-  );
+    expect(
+      await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+      ProjectActivityState.inactive,
+    );
+  });
 
-  test('SAFE-08: malformed process stat fails closed', () async {
-    await expectRestoreBlocked(
-      id: 'SAFE-08',
-      pids: const <int>[123],
-      beforeRestore: ProjectActivityState.unknown,
-      atRestore: ProjectActivityState.unknown,
-      readerForProject: (_) => ScriptedProcFilesystemReader(
+  test('SAFE-07: empty completed process scan is Inactive', () async {
+    final ScriptedProcessInspector inspector = ScriptedProcessInspector(
+      const <List<int>>[<int>[]],
+    );
+
+    expect(
+      await evidenceMonitor(ScriptedProcFilesystemReader(), inspector)
+          .inspect(project),
+      ProjectActivityState.inactive,
+    );
+  });
+
+  test('SAFE-07A: inaccessible unrelated PIDs do not prevent Inactive', () async {
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      stats: <int, String?>{
+        1: _statRecord(1, 'systemd', 'S', 1),
+        123: _statRecord(123, 'code', 'S', 42),
+      },
+      exes: <int, String?>{1: null, 123: '/usr/bin/code'},
+      cmdlines: const <int, String?>{
+        1: 'systemd\u0000',
+        123: 'code\u0000',
+      },
+      cwds: const <int, String?>{1: null, 123: '/tmp'},
+      onOperation: (String operation, int occurrence) {
+        if (operation == 'exe:1') {
+          throw const FileSystemException('Permission denied');
+        }
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[1, 123]],
+      ),
+      resolveDirectory: (String path) async => path,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
+  });
+
+  test('SAFE-07B: Original Active overrides an unreadable PID', () async {
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      stats: <int, String?>{
+        1: _statRecord(1, 'systemd', 'S', 1),
+        123: _statRecord(123, 'original', 'S', 42),
+      },
+      exes: <int, String?>{
+        1: null,
+        123: projectExecutable(project),
+      },
+      cmdlines: <int, String?>{
+        1: 'systemd\u0000',
+        123: '${project.name}\u0000',
+      },
+      cwds: const <int, String?>{1: null, 123: '/tmp'},
+      onOperation: (String operation, int occurrence) {
+        if (operation == 'exe:1') {
+          throw const FileSystemException('Permission denied');
+        }
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[1, 123]],
+      ),
+      resolveDirectory: (String path) async => path,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+  });
+
+  test('SAFE-07C: previously verified Original becoming unreadable is Unknown', () async {
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'code', 'S', 42);
+    final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+      statResponses: <int, List<String?>>{
+        123: List<String?>.filled(3, stat),
+      },
+      exeResponses: <int, List<String?>>{
+        123: <String?>[executable, executable, null],
+      },
+      cmdlineResponses: <int, List<String?>>{
+        123: List<String?>.filled(3, '${project.name}\u0000'),
+      },
+      cwdResponses: <int, List<String?>>{
+        123: List<String?>.filled(3, '/tmp'),
+      },
+    );
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: proc,
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('SAFE-07D: retained Original changing executable is Unknown', () async {
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'original', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: List<String?>.filled(4, stat),
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[
+            executable,
+            executable,
+            '/usr/bin/unrelated',
+            '/usr/bin/unrelated',
+          ],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: <String?>[
+            '${project.name}\u0000',
+            '${project.name}\u0000',
+            'unrelated\u0000',
+            'unrelated\u0000',
+          ],
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(4, '/tmp'),
+        },
+      ),
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.active);
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+  });
+
+  test('SAFE-07E: exact Original cmdline permission failure is Unknown', () async {
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(
+        stats: <int, String?>{123: _statRecord(123, 'original', 'S', 42)},
+        exes: <int, String?>{123: projectExecutable(project)},
+        cmdlines: const <int, String?>{123: null},
+        cwds: const <int, String?>{123: '/tmp'},
+        onOperation: (String operation, int occurrence) {
+          if (operation == 'cmdline:123') {
+            throw const FileSystemException('Permission denied');
+          }
+        },
+      ),
+      evidenceInspector(),
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+    expect(monitor.latestDiagnostic?.code, 'DIAG-03');
+  });
+
+  test('SAFE-07F: exact Original cwd permission failure is Unknown', () async {
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(
+        stats: <int, String?>{123: _statRecord(123, 'original', 'S', 42)},
+        exes: <int, String?>{123: projectExecutable(project)},
+        cmdlines: <int, String?>{123: '${project.name}\u0000'},
+        onOperation: (String operation, int occurrence) {
+          if (operation == 'cwd:123') {
+            throw const FileSystemException('Permission denied');
+          }
+        },
+      ),
+      evidenceInspector(),
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+    expect(monitor.latestDiagnostic?.code, 'DIAG-03');
+  });
+
+  test('SAFE-07G: exact Original final identity failure is Unknown', () async {
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'original', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: <String?>[stat],
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[executable, executable],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: <String?>['${project.name}\u0000'],
+        },
+        cwdResponses: <int, List<String?>>{
+          123: <String?>['/tmp'],
+        },
+        onOperation: (String operation, int occurrence) {
+          if (operation == 'cmdline:123' && occurrence == 2) {
+            throw const FileSystemException('Permission denied');
+          }
+        },
+      ),
+      evidenceInspector(),
+    );
+
+    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+    expect(monitor.latestDiagnostic?.code, 'DIAG-03');
+  });
+
+  test('SAFE-08: malformed unrelated process stat is Inactive', () async {
+    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
+      ScriptedProcFilesystemReader(
         stats: const <int, String?>{123: 'malformed stat'},
       ),
-      expectedObservations: (_) =>
-          twice(<(String, Object?)>[('stat:123', 'malformed stat')]),
+      evidenceInspector(),
     );
+
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
   });
 
   test(
@@ -1769,11 +2022,175 @@ void main() {
     );
   });
 
-  test(
-    'SAFE-13: complete unrelated process evidence cannot prove inactivity',
-    () {},
-    skip: 'BLOCKED: proc evidence cannot authoritatively establish that no project workspace is open.',
-  );
+  test('SAFE-13: complete unrelated evidence permits a refresh', () async {
+    final RepositoryFixture fixture = await RepositoryFixture.create();
+    try {
+      final Lesson lesson = await fixture.addLesson(
+        'c01_p001_a_inactive_refresh',
+      );
+      final Project target = await ProjectStore(
+        fixture.path,
+      ).ensureDefinitiveSandbox(lesson);
+      final ScriptedProcFilesystemReader proc = completeEvidence(
+        executable: '/usr/bin/code',
+        cmdline: 'code\u0000/home/bb/dev/repos/unrelated\u0000',
+        cwd: '/home/bb/dev/repos/unrelated',
+      );
+      final ScriptedProcessInspector inspector = ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      );
+      final ProjectStore store = ProjectStore(
+        fixture.path,
+        activityMonitor: LinuxProjectActivityMonitor(
+          procReader: proc,
+          processInspector: inspector,
+          resolveDirectory: (String path) async => path,
+        ),
+      );
+      await target.sourceFile.writeAsString('replace during refresh\n');
+
+      final Project restored = await store.restoreDefinitiveSandbox(
+        lesson,
+        prepareStagedProject: (_) async {},
+      );
+
+      expect(
+        await restored.sourceFile.readAsString(),
+        await File(p.join(lesson.directory.path, 'src', 'app.d')).readAsString(),
+      );
+      expect(inspector.operations, <String>['listPids', 'listPids']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test('SAFE-13A: controller refreshes and launches after Inactive', () async {
+    final RepositoryFixture fixture = await RepositoryFixture.create();
+    try {
+      final Lesson lesson = await fixture.addLesson(
+        'c01_p001_a_controller_inactive',
+      );
+      final ScriptedProcFilesystemReader proc = completeEvidence(
+        executable: '/usr/bin/code',
+        cmdline: 'code\u0000/home/bb/dev/repos/unrelated\u0000',
+        cwd: '/home/bb/dev/repos/unrelated',
+      );
+      final ProjectStore store = ProjectStore(
+        fixture.path,
+        activityMonitor: LinuxProjectActivityMonitor(
+          procReader: proc,
+          processInspector: ScriptedProcessInspector(
+            const <List<int>>[<int>[123], <int>[123]],
+          ),
+          resolveDirectory: (String path) async => path,
+        ),
+      );
+      final Project target = await store.ensureDefinitiveSandbox(lesson);
+      final RecordingLinuxVsCode vsCode = RecordingLinuxVsCode();
+      final PidController controller = PidController(
+        lessons: LessonRepository(fixture.path),
+        settings: FileSettingsRepository(
+          File(p.join(fixture.path, 'settings.json')),
+        ),
+        projects: store,
+        customLessons: CustomLessonStore(fixture.path),
+        vsCode: vsCode,
+      );
+      addTearDown(controller.dispose);
+      controller
+        ..busy = false
+        ..selectedLesson = lesson
+        ..selectedProject = target
+        ..availableProjects = <Project>[target]
+        ..selectedProjectActivity = ProjectActivityState.inactive
+        ..toolStatus = const ToolStatus(
+          codePath: '/usr/bin/code',
+          compilerPath: '/usr/bin/dmd',
+          debuggerPath: '/usr/bin/gdb',
+          debuggerReady: true,
+          missingExtensions: <String>[],
+          platform: ToolPlatform.linux,
+        );
+      await target.sourceFile.writeAsString('stale learner edit\n');
+
+      await controller.launchSelectedProject();
+
+      expect(vsCode.configurations, 1);
+      expect(vsCode.launches, 1);
+      expect(vsCode.launchedProject?.id, target.id);
+      expect(
+        await target.sourceFile.readAsString(),
+        await File(p.join(lesson.directory.path, 'src', 'app.d')).readAsString(),
+      );
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test('SAFE-13B: controller does not mutate or launch for Unknown', () async {
+    final RepositoryFixture fixture = await RepositoryFixture.create();
+    try {
+      final Lesson lesson = await fixture.addLesson(
+        'c01_p001_a_controller_unknown',
+      );
+      final ScriptedProcFilesystemReader proc = completeEvidence(
+        executable: '/usr/bin/code',
+        cmdline: 'code\u0000',
+        onOperation: (String operation, int occurrence) {
+          if (operation == 'exe:123') {
+            throw const FileSystemException('Permission denied');
+          }
+        },
+      );
+      final ProjectStore store = ProjectStore(
+        fixture.path,
+        activityMonitor: LinuxProjectActivityMonitor(
+          procReader: proc,
+          processInspector: evidenceInspector(),
+          resolveDirectory: (String path) async => path,
+        ),
+      );
+      final Project target = await store.ensureDefinitiveSandbox(lesson);
+      final RecordingLinuxVsCode vsCode = RecordingLinuxVsCode();
+      final PidController controller = PidController(
+        lessons: LessonRepository(fixture.path),
+        settings: FileSettingsRepository(
+          File(p.join(fixture.path, 'settings.json')),
+        ),
+        projects: store,
+        customLessons: CustomLessonStore(fixture.path),
+        vsCode: vsCode,
+      );
+      addTearDown(controller.dispose);
+      controller
+        ..busy = false
+        ..selectedLesson = lesson
+        ..selectedProject = target
+        ..availableProjects = <Project>[target]
+        ..selectedProjectActivity = ProjectActivityState.inactive
+        ..toolStatus = const ToolStatus(
+          codePath: '/usr/bin/code',
+          compilerPath: '/usr/bin/dmd',
+          debuggerPath: '/usr/bin/gdb',
+          debuggerReady: true,
+          missingExtensions: <String>[],
+          platform: ToolPlatform.linux,
+        );
+      await target.sourceFile.writeAsString('preserve unknown\n');
+
+      await controller.launchSelectedProject();
+
+      expect(vsCode.configurations, 0);
+      expect(vsCode.launches, 0);
+      expect(await target.sourceFile.readAsString(), 'preserve unknown\n');
+      expect(
+        controller.restoreFailure,
+        contains('The definitive sandbox activity is unknown.'),
+      );
+    } finally {
+      await fixture.dispose();
+    }
+  });
 
   test(
     'SAFE-14: activity is reassessed immediately before restoration',
@@ -1884,27 +2301,93 @@ void main() {
     },
   );
 
-  test(
-    'SAFE-16: historical VS Code arguments cannot authorize restoration',
-    () async {
-      await expectRestoreBlocked(
-        id: 'SAFE-16',
-        pids: const <int>[123],
-        beforeRestore: ProjectActivityState.unknown,
-        atRestore: ProjectActivityState.unknown,
-        readerForProject: (Project target) => completeEvidence(
-          executable: '/usr/bin/code',
-          cmdline: 'code\u0000--new-window\u0000${target.directory.path}\u0000',
-          cwd: target.directory.path,
+  test('SAFE-14B: Active on the second Linux scan blocks publication', () async {
+    final RepositoryFixture fixture = await RepositoryFixture.create();
+    try {
+      final Lesson lesson = await fixture.addLesson(
+        'c01_p001_a_second_activity_check',
+      );
+      final Project target = await ProjectStore(
+        fixture.path,
+      ).ensureDefinitiveSandbox(lesson);
+      final String stat = _statRecord(123, 'code', 'S', 42);
+      final ScriptedProcFilesystemReader proc = ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: List<String?>.filled(4, stat),
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[
+            '/usr/bin/code',
+            '/usr/bin/code',
+            projectExecutable(target),
+            projectExecutable(target),
+          ],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: <String?>[
+            'code\u0000',
+            'code\u0000',
+            '${target.name}\u0000',
+            '${target.name}\u0000',
+          ],
+        },
+        cwdResponses: <int, List<String?>>{
+          123: <String?>['/tmp', '/tmp', '/tmp', '/tmp'],
+        },
+      );
+      final ScriptedProcessInspector inspector = ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      );
+      final ProjectStore store = ProjectStore(
+        fixture.path,
+        activityMonitor: LinuxProjectActivityMonitor(
+          procReader: proc,
+          processInspector: inspector,
+          resolveDirectory: (String path) async => path,
         ),
-        expectedObservations: (Project target) => twice(
-          completeObservations(
-            executable: '/usr/bin/code',
-            cmdline:
-                'code\u0000--new-window\u0000${target.directory.path}\u0000',
-            cwd: target.directory.path,
+      );
+      await target.sourceFile.writeAsString('preserve before publication\n');
+      bool staged = false;
+
+      await expectLater(
+        store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {
+            staged = true;
+          },
+        ),
+        throwsA(
+          isA<RestoreException>().having(
+            (RestoreException error) => error.message,
+            'message',
+            'The definitive sandbox became active.',
           ),
         ),
+      );
+
+      expect(staged, isTrue);
+      expect(
+        await target.sourceFile.readAsString(),
+        'preserve before publication\n',
+      );
+      expect(inspector.operations, <String>['listPids', 'listPids']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test(
+    'SAFE-16: historical VS Code arguments are not Original activity',
+    () async {
+      final ScriptedProcFilesystemReader proc = completeEvidence(
+        executable: '/usr/bin/code',
+        cmdline: 'code\u0000--new-window\u0000${project.directory.path}\u0000',
+        cwd: project.directory.path,
+      );
+
+      expect(
+        await evidenceMonitor(proc, evidenceInspector()).inspect(project),
+        ProjectActivityState.inactive,
       );
     },
   );
@@ -1991,18 +2474,31 @@ void main() {
       final ScriptedProcFilesystemReader deniedProc =
           ScriptedProcFilesystemReader(
             stats: <int, String?>{123: _statRecord(123, 'code', 'S', 42)},
-            exes: const <int, String?>{123: '/usr/bin/private'},
+            exes: <int, String?>{
+              123: projectExecutable(project),
+            },
+            cmdlines: <int, String?>{
+              123: '${project.name}\u0000',
+            },
             onOperation: (String operation, int occurrence) {
-              if (operation == 'exe:123') {
+              if (operation == 'exe:123' && occurrence == 3) {
                 throw const FileSystemException('Permission denied');
               }
             },
           );
-      final LinuxProjectActivityMonitor deniedMonitor = evidenceMonitor(
-        deniedProc,
-        evidenceInspector(),
-      );
+      final LinuxProjectActivityMonitor deniedMonitor =
+          LinuxProjectActivityMonitor(
+            procReader: deniedProc,
+            processInspector: ScriptedProcessInspector(
+              const <List<int>>[<int>[123], <int>[123]],
+            ),
+            resolveDirectory: (String path) async => path,
+          );
 
+      expect(
+        await deniedMonitor.inspect(project),
+        ProjectActivityState.active,
+      );
       expect(
         await deniedMonitor.inspect(project),
         ProjectActivityState.unknown,
@@ -2061,11 +2557,30 @@ void main() {
   );
 
   test('DIAG-04: process disappearance reports Unknown', () async {
-    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
-      ScriptedProcFilesystemReader(stats: const <int, String?>{123: null}),
-      evidenceInspector(),
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'code', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: <String?>[stat, stat, null],
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[executable, executable],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '${project.name}\u0000'),
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '/tmp'),
+        },
+      ),
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
     );
 
+    expect(await monitor.inspect(project), ProjectActivityState.active);
     expect(await monitor.inspect(project), ProjectActivityState.unknown);
     expectDiagnostic(
       monitor: monitor,
@@ -2105,13 +2620,30 @@ void main() {
   });
 
   test('DIAG-06: malformed process record reports Unknown', () async {
-    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
-      ScriptedProcFilesystemReader(
-        stats: const <int, String?>{123: 'malformed process record'},
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'code', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: <String?>[stat, stat, 'malformed process record'],
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[executable, executable],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '${project.name}\u0000'),
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '/tmp'),
+        },
       ),
-      evidenceInspector(),
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
     );
 
+    expect(await monitor.inspect(project), ProjectActivityState.active);
     expect(await monitor.inspect(project), ProjectActivityState.unknown);
     expectDiagnostic(
       monitor: monitor,
@@ -2124,15 +2656,30 @@ void main() {
   });
 
   test('DIAG-07: missing executable evidence reports Unknown', () async {
-    final LinuxProjectActivityMonitor monitor = evidenceMonitor(
-      ScriptedProcFilesystemReader(
-        stats: <int, String?>{123: _statRecord(123, 'code', 'S', 42)},
-        exes: const <int, String?>{123: null},
-        cmdlines: <int, String?>{123: '${project.name}\u0000'},
+    final String executable = projectExecutable(project);
+    final String stat = _statRecord(123, 'code', 'S', 42);
+    final LinuxProjectActivityMonitor monitor = LinuxProjectActivityMonitor(
+      procReader: ScriptedProcFilesystemReader(
+        statResponses: <int, List<String?>>{
+          123: List<String?>.filled(3, stat),
+        },
+        exeResponses: <int, List<String?>>{
+          123: <String?>[executable, executable, null],
+        },
+        cmdlineResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '${project.name}\u0000'),
+        },
+        cwdResponses: <int, List<String?>>{
+          123: List<String?>.filled(2, '/tmp'),
+        },
       ),
-      evidenceInspector(),
+      processInspector: ScriptedProcessInspector(
+        const <List<int>>[<int>[123], <int>[123]],
+      ),
+      resolveDirectory: (String path) async => path,
     );
 
+    expect(await monitor.inspect(project), ProjectActivityState.active);
     expect(await monitor.inspect(project), ProjectActivityState.unknown);
     expectDiagnostic(
       monitor: monitor,
@@ -2190,25 +2737,24 @@ void main() {
     );
   });
 
-  test('DIAG-10: no verified executable reports Unknown', () async {
+  test('DIAG-12: complete scan without Original activity is Inactive', () async {
     final LinuxProjectActivityMonitor monitor = evidenceMonitor(
       completeEvidence(executable: '/usr/bin/other', cmdline: 'other\u0000'),
       evidenceInspector(),
     );
 
-    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
     expectDiagnostic(
       monitor: monitor,
-      code: 'DIAG-10',
-      classification: ProjectActivityState.unknown,
-      summary: 'No project executable was verified.',
-      uncertaintyReason:
-          'Process evidence cannot establish current workspace status.',
-      nextAction: 'Verify the workspace state before restoring.',
+      code: 'DIAG-12',
+      classification: ProjectActivityState.inactive,
+      summary: 'No Original-specific activity was verified.',
+      uncertaintyReason: null,
+      nextAction: 'The Original sandbox may be refreshed.',
     );
   });
 
-  test('DIAG-11: VS Code workspace status is unavailable', () async {
+  test('DIAG-12: unrelated VS Code is Inactive after complete scan', () async {
     final String cmdline =
         'code\u0000--new-window\u0000${project.directory.path}\u0000';
     final LinuxProjectActivityMonitor monitor = evidenceMonitor(
@@ -2220,16 +2766,14 @@ void main() {
       evidenceInspector(),
     );
 
-    expect(await monitor.inspect(project), ProjectActivityState.unknown);
+    expect(await monitor.inspect(project), ProjectActivityState.inactive);
     expectDiagnostic(
       monitor: monitor,
-      code: 'DIAG-11',
-      classification: ProjectActivityState.unknown,
-      summary: 'Current VS Code workspace status is unavailable.',
-      uncertaintyReason:
-          'Process arguments do not prove which workspace is currently open.',
-      nextAction:
-          'Verify that the project workspace is closed before restoring.',
+      code: 'DIAG-12',
+      classification: ProjectActivityState.inactive,
+      summary: 'No Original-specific activity was verified.',
+      uncertaintyReason: null,
+      nextAction: 'The Original sandbox may be refreshed.',
     );
   });
 
@@ -2340,7 +2884,7 @@ void main() {
   });
 
   test(
-    'REL-02: unrelated executable is irrelevant without proving Inactive',
+    'REL-02: complete unrelated executable evidence is Inactive',
     () async {
       final _RelProcessEvidence unrelated = relProcess(
         pid: 123,
@@ -2355,7 +2899,7 @@ void main() {
 
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelProcessesObserved(harness, <_RelProcessEvidence>[unrelated]);
       expect(harness.inspector.operations, <String>['listPids']);
@@ -2400,13 +2944,13 @@ void main() {
 
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelProcessesObserved(harness, <_RelProcessEvidence>[unrelated]);
     },
   );
 
-  test('REL-05: denied executable evidence is Undetermined', () async {
+  test('REL-05: denied unlinked executable evidence is Inactive', () async {
     final _RelProcessEvidence inaccessible = relProcess(
       pid: 123,
       executable: projectExecutable(project),
@@ -2424,7 +2968,7 @@ void main() {
 
     expect(
       await harness.monitor.inspect(project),
-      ProjectActivityState.unknown,
+      ProjectActivityState.inactive,
     );
     expect(harness.inspector.operations, <String>['listPids']);
     expect(harness.reader.observations, <(String, Object?)>[
@@ -2487,7 +3031,7 @@ void main() {
   );
 
   test(
-    'REL-08: unavailable workspace evidence keeps restore prohibited',
+    'REL-08: complete empty scan permits transactional refresh',
     () async {
       final RepositoryFixture fixture = await RepositoryFixture.create();
       try {
@@ -2506,35 +3050,21 @@ void main() {
           p.join(target.directory.path, 'learner-data.txt'),
         );
         await learnerData.writeAsString('preserve this file\n');
-        final Map<String, String> before = await snapshotFiles(
-          target.directory,
-        );
         bool staged = false;
 
-        await expectLater(
-          store.restoreDefinitiveSandbox(
-            lesson,
-            prepareStagedProject: (_) async {
-              staged = true;
-            },
-          ),
-          throwsA(
-            isA<RestoreException>()
-                .having(
-                  (RestoreException error) => error.message,
-                  'message',
-                  'The definitive sandbox activity is unknown.',
-                )
-                .having(
-                  (RestoreException error) => error.sandboxUnchanged,
-                  'sandboxUnchanged',
-                  isTrue,
-                ),
-          ),
+        final Project restored = await store.restoreDefinitiveSandbox(
+          lesson,
+          prepareStagedProject: (_) async {
+            staged = true;
+          },
         );
-        expect(staged, isFalse);
-        expect(await snapshotFiles(target.directory), before);
-        expect(harness.inspector.operations, <String>['listPids']);
+        expect(staged, isTrue);
+        expect(
+          await restored.sourceFile.readAsString(),
+          await File(p.join(lesson.directory.path, 'src', 'app.d'))
+              .readAsString(),
+        );
+        expect(harness.inspector.operations, <String>['listPids', 'listPids']);
         expect(harness.reader.observations, isEmpty);
       } finally {
         await fixture.dispose();
@@ -2678,8 +3208,8 @@ void main() {
       );
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.active,
-        reason: 'the first scan established the child\'s valid project lineage',
+        ProjectActivityState.unknown,
+        reason: 'retained Original ancestry cannot change safely',
       );
       expectRelAncestry(harness, childBeforeExit, parent);
       final LinuxProcStatRecord? reparentedStat = const LinuxProcStatParser()
@@ -2817,13 +3347,13 @@ void main() {
       }
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
     },
   );
 
   test(
-    'REL-14: changed ancestry is Unknown unless direct evidence is Active',
+    'REL-14: unrelated changed ancestry is Inactive',
     () async {
       final _RelProcessEvidence changedChild = relProcess(
         pid: 202,
@@ -2840,7 +3370,7 @@ void main() {
 
       expect(
         await changedOnly.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelProcessesObserved(changedOnly, <_RelProcessEvidence>[
         changedChild,
@@ -2886,13 +3416,13 @@ void main() {
 
     expect(
       await harness.monitor.inspect(project),
-      ProjectActivityState.unknown,
+      ProjectActivityState.inactive,
     );
     expectRelProcessesObserved(harness, <_RelProcessEvidence>[child, parent]);
   });
 
   test(
-    'REL-16: inaccessible descendant is Unknown unless activity is independent',
+    'REL-16: inaccessible unlinked descendant does not block direct activity',
     () async {
       final _RelProcessEvidence inaccessible = relProcess(
         pid: 101,
@@ -2911,7 +3441,7 @@ void main() {
       );
       expect(
         await unknownHarness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(
         unknownHarness.reader.observations,
@@ -3069,13 +3599,13 @@ void main() {
 
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelProcessesObserved(harness, <_RelProcessEvidence>[debugger]);
     },
   );
 
-  test('REL-21: historical VS Code project arguments remain Unknown', () async {
+  test('REL-21: historical VS Code project arguments are Inactive', () async {
     final _RelProcessEvidence code = relProcess(
       pid: 123,
       executable: '/usr/bin/code',
@@ -3091,7 +3621,7 @@ void main() {
 
     expect(
       await harness.monitor.inspect(project),
-      ProjectActivityState.unknown,
+      ProjectActivityState.inactive,
     );
     expectRelProcessesObserved(harness, <_RelProcessEvidence>[code]);
   });
@@ -3139,7 +3669,7 @@ void main() {
   });
 
   test(
-    'REL-23: debugger exit with unverified project status remains Unknown',
+    'REL-23: complete unrelated debugger exit is Inactive',
     () async {
       final _RelProcessEvidence debugger = relProcess(
         pid: 100,
@@ -3160,11 +3690,11 @@ void main() {
 
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelProcessesObserved(harness, <_RelProcessEvidence>[
         debugger,
@@ -3228,7 +3758,7 @@ void main() {
       reusedTracerHarness.reader.startTimeResponses[201] = <int?>[42, 99];
       expect(
         await reusedTracerHarness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelDebuggerEvidence(
         reusedTracerHarness,
@@ -3275,7 +3805,7 @@ void main() {
 
       expect(
         await harness.monitor.inspect(project),
-        ProjectActivityState.unknown,
+        ProjectActivityState.inactive,
       );
       expectRelDebuggerEvidence(harness, debuggee, <_RelProcessEvidence>[
         firstTracer,
@@ -3312,17 +3842,26 @@ void main() {
         executable: projectExecutable(target),
         startTime: 73,
       );
+      final _RelProcessEvidence inaccessible = relProcess(
+        pid: 300,
+        executable: '/usr/bin/other',
+      );
       final _RelMonitorHarness harness = _relMonitorHarness(
         <List<_RelProcessEvidence>>[
           <_RelProcessEvidence>[activeBefore],
           <_RelProcessEvidence>[activeAtRestore],
-          <_RelProcessEvidence>[],
-          <_RelProcessEvidence>[],
+          <_RelProcessEvidence>[inaccessible],
+          <_RelProcessEvidence>[inaccessible],
           <_RelProcessEvidence>[activeAgainBefore],
           <_RelProcessEvidence>[activeAgainAtRestore],
-          <_RelProcessEvidence>[],
-          <_RelProcessEvidence>[],
+          <_RelProcessEvidence>[inaccessible],
+          <_RelProcessEvidence>[inaccessible],
         ],
+        onOperation: (String operation, int occurrence) {
+          if (operation == 'exe:300') {
+            throw const FileSystemException('Permission denied');
+          }
+        },
       );
       final ProjectStore store = ProjectStore(
         fixture.path,

@@ -196,48 +196,34 @@ named variants can be renamed or deleted without affecting siblings.
 
 All variants appear in the lesson's right pane and can be opened independently.
 
-## Restore Original and open
+## Open Original
 
 Close VS Code and any running program or debugger for the project before
-restoring it. With the definitive sandbox selected, click **Restore Original
-& Open in VS Code**. PiD checks live Windows process activity; an Active or
-Unknown state keeps the action disabled or rejects the operation.
+opening Original. With Original selected, click **Open in VS Code**. PiD
+silently refreshes the sandbox from the current local `chapter/` contents
+before launch; there is no restoration confirmation.
 
-On Linux, PiD can detect a verified running project executable through `/proc`,
-but cannot yet verify all current VS Code workspaces. When no such executable
-is found, activity remains Unknown and restoration stays disabled; an
-unrelated workspace or an absence of process matches does not prove inactivity.
+PiD checks activity before staging and immediately before publication. Active
+or Unknown activity rejects the refresh without publishing changes. On Linux,
+the activity check uses `/proc` evidence; unrelated workspace matches or
+missing process evidence do not prove inactivity.
 
-The confirmation reads:
-
-```text
-Restore Original Lesson?
-
-Changes to original lesson files will be permanently lost.
-Unrelated learner-created files will be preserved.
-Saved projects will not be affected.
-```
-
-Cancel is the default keyboard focus. Confirm with **Restore & Open** only
-when the learner changes in the definitive sandbox are no longer needed.
-
-PiD copies and validates the complete authoritative lesson into a staging
-directory, preserves the original identity metadata, and generates VS Code
-configuration before publication. It then renames the existing sandbox to a
-recovery directory and publishes the staged replacement. A publication
-failure rolls the previous sandbox back before PiD reports failure. If
+PiD copies and validates the authoritative lesson in a staging directory,
+preserves the Original identity metadata, and generates VS Code configuration
+before publication. It then renames the existing sandbox to a recovery
+directory and publishes the staged replacement. A staging or publication
+failure preserves the previous sandbox, and PiD does not launch VS Code. If
 rollback itself cannot be proven, PiD reports the recovery location and does
 not claim the sandbox is unchanged.
 
-Successful restoration replaces authoritative lesson paths in the definitive
-sandbox, preserves unrelated learner-created files, leaves named variants
-untouched, and opens the restored definitive project in a new VS Code window.
-Cancel performs no filesystem changes, and no VS Code or debugger process is
-terminated.
+A successful refresh replaces stale lesson content, leaves named variants
+and My Lessons untouched, and opens the refreshed Original in a new VS Code
+window. No VS Code or debugger process is terminated.
 
 ## Preserved and regenerated files
 
-PiD preserves files that cannot be reconstructed reliably:
+When copying a named variant, PiD preserves files that cannot be
+reconstructed reliably:
 
 - D source files.
 - Learner-authored documentation.

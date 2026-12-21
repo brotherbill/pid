@@ -170,7 +170,7 @@ void main() {
   });
 
   test(
-    'R04-R06 Restore replaces authoritative paths and preserves learner files',
+    'R04-R06 Restore replaces authoritative paths and removes stale files',
     () async {
       final Project original = await store.ensureDefinitiveSandbox(reading);
       await original.sourceFile.writeAsString('learner app edit\n');
@@ -211,9 +211,10 @@ void main() {
         'doc same name\n',
       );
       expect(
-        await File(p.join(restored.directory.path, 'notes', 'learner-only.txt'))
-            .readAsString(),
-        'keep learner\n',
+        await File(
+          p.join(restored.directory.path, 'notes', 'learner-only.txt'),
+        ).exists(),
+        isFalse,
       );
     },
   );

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'core/pid_exception.dart';
 import 'models.dart';
+import 'lesson_repository.dart';
 import 'project_activity_monitor.dart';
 import 'project_name_rules.dart';
 import 'project_sequence_store.dart';
@@ -120,13 +121,41 @@ class ProjectStore {
   Future<Project> restoreDefinitiveSandbox(
     Lesson lesson, {
     required Future<void> Function(Project stagedProject) prepareStagedProject,
-    bool allowUnknown = false,
+    Project? expectedOriginal,
   }) async {
     _latestActivityState = null;
     final Directory destination = Directory(
       p.join(devDirectory.path, lesson.id),
     );
-    final Project original = await _readOrAttachDefinitive(destination, lesson);
+    if (expectedOriginal != null &&
+        !await File(p.join(destination.path, manifestFileName)).exists()) {
+      throw const RestoreException(
+        'The selected Original metadata is missing.',
+        'Refresh the project list and try again.',
+        sandboxUnchanged: true,
+      );
+    }
+    final Project original = expectedOriginal == null
+        ? await _readOrAttachDefinitive(destination, lesson)
+        : await _readProject(destination);
+    if (expectedOriginal != null &&
+        (original.id != expectedOriginal.id ||
+            original.name != expectedOriginal.name ||
+            original.originLessonId != expectedOriginal.originLessonId ||
+            original.createdAt != expectedOriginal.createdAt ||
+            original.kind != ProjectKind.definitive ||
+            expectedOriginal.kind != ProjectKind.definitive ||
+            !expectedOriginal.isOriginal ||
+            !_samePath(
+              original.directory.path,
+              expectedOriginal.directory.path,
+            ))) {
+      throw const RestoreException(
+        'The selected Original changed before refresh.',
+        'Refresh the project list and try again.',
+        sandboxUnchanged: true,
+      );
+    }
 
     final ProjectActivityState activity;
     try {
@@ -145,7 +174,7 @@ class ProjectStore {
         sandboxUnchanged: true,
       );
     }
-    if (activity == ProjectActivityState.unknown && !allowUnknown) {
+    if (activity == ProjectActivityState.unknown) {
       throw const RestoreException(
         'The definitive sandbox activity is unknown.',
         'PiD cannot safely prove that VS Code or the project debugger is closed.',
@@ -166,6 +195,7 @@ class ProjectStore {
 
     try {
       await _copyDirectory(destination, stage);
+      await _removeStaleIncludedFiles(stage, lesson.directory);
       await _copyDirectory(lesson.directory, stage, includeDisposable: true);
       final Project stagedProject = Project(
         id: original.id,
@@ -199,7 +229,7 @@ class ProjectStore {
           sandboxUnchanged: true,
         );
       }
-      if (finalActivity == ProjectActivityState.unknown && !allowUnknown) {
+      if (finalActivity == ProjectActivityState.unknown) {
         throw const RestoreException(
           'The definitive sandbox activity became unknown.',
           'PiD cannot safely prove that VS Code or the project debugger is closed.',
@@ -958,6 +988,61 @@ class ProjectStore {
         fileName.endsWith('.pdb') ||
         fileName.endsWith('.ilk') ||
         fileName == manifestFileName;
+  }
+
+  Future<void> _removeStaleIncludedFiles(
+    Directory staged,
+    Directory authoritative,
+  ) async {
+    final LessonRepository repository = LessonRepository(repositoryRoot);
+    final Map<String, List<int>> expected = await _includedFileContents(
+      authoritative,
+      repository,
+    );
+    final List<FileSystemEntity> entries = await staged
+        .list(recursive: true, followLinks: false)
+        .toList();
+    for (final FileSystemEntity entity in entries.reversed) {
+      final String relative = p
+          .relative(entity.path, from: staged.path)
+          .replaceAll('\\', '/');
+      if (entity is File &&
+          !_isDisposable(relative) &&
+          repository.classifyOriginalInventoryPath(relative) == 'included' &&
+          !expected.containsKey(relative)) {
+        await entity.delete();
+      }
+    }
+  }
+
+  Future<Map<String, List<int>>> _includedFileContents(
+    Directory directory,
+    LessonRepository repository,
+  ) async {
+    final Map<String, List<int>> result = <String, List<int>>{};
+    await for (final FileSystemEntity entity in directory.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is Link) {
+        throw PidException(
+          'The project contains an unsupported filesystem link.',
+          entity.path,
+        );
+      }
+      if (entity is! File) {
+        continue;
+      }
+      final String relative = p
+          .relative(entity.path, from: directory.path)
+          .replaceAll('\\', '/');
+      if (_isDisposable(relative) ||
+          repository.classifyOriginalInventoryPath(relative) == 'excluded') {
+        continue;
+      }
+      result[relative] = await entity.readAsBytes();
+    }
+    return result;
   }
 
   Future<void> _deleteIfPresent(Directory directory) async {
