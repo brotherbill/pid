@@ -1,6 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:pid/src/lesson_repository.dart';
 import 'package:pid/src/custom_lesson_store.dart';
@@ -94,8 +98,14 @@ void main() {
     await fixture.dispose();
   });
 
-  Future<void> pumpPage(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+  Future<void> pumpPage(
+    WidgetTester tester, {
+    Size size = const Size(1280, 800),
+  }) async {
+    controller.chapterTitle = controller.lessons.readChapterTitle(
+      controller.chapter,
+    );
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
@@ -113,6 +123,38 @@ void main() {
     (Widget widget) =>
         widget is TextField && widget.decoration?.labelText == 'Chapter',
   );
+
+  Future<File> writeChapterTitle(
+    WidgetTester tester,
+    String chapter,
+    List<int> bytes,
+  ) async {
+    return (await tester.runAsync(() async {
+      final Directory directory = await Directory(
+        p.join(fixture.path, 'chapter', 'c$chapter'),
+      ).create(recursive: true);
+      return File(p.join(directory.path, 'title.txt')).writeAsBytes(bytes);
+    }))!;
+  }
+
+  Finder chapterTitle() => find.byKey(const Key('chapter-title'));
+
+  Future<Map<String, String>> snapshotRepository(WidgetTester tester) async {
+    return (await tester.runAsync(() async {
+      final Map<String, String> result = <String, String>{};
+      await for (final FileSystemEntity entity in fixture.root.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File) {
+          result[p.relative(entity.path, from: fixture.path)] = base64Encode(
+            await entity.readAsBytes(),
+          );
+        }
+      }
+      return result;
+    }))!;
+  }
 
   Future<void> pasteChapter(WidgetTester tester, String clipboardText) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -584,6 +626,166 @@ void main() {
     expect(buttonRect.left, moreOrLessEquals(596.1, epsilon: 0.1));
     expect(clearRect.left - fieldRect.right, moreOrLessEquals(12, epsilon: 1));
     expect(buttonRect.left - clearRect.right, moreOrLessEquals(20, epsilon: 1));
+  });
+
+  group('CHAPTER TITLE RED', () {
+    testWidgets('TITLE-01 reads authoritative Chapter 04 title', (
+      WidgetTester tester,
+    ) async {
+      await tester.runAsync(() => fixture.addLesson('c04_p001_a_types'));
+      await writeChapterTitle(tester, '04', utf8.encode('Fundamental Types\n'));
+
+      await tester.runAsync(() => controller.changeChapter('04'));
+      await pumpPage(tester);
+
+      expect(chapterTitle(), findsOneWidget);
+      expect(find.text('Fundamental Types'), findsOneWidget);
+    });
+
+    testWidgets('TITLE-02 removes one leading UTF-8 BOM', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', <int>[
+        0xef,
+        0xbb,
+        0xbf,
+        ...utf8.encode('Hello World\n'),
+      ]);
+
+      await pumpPage(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'Hello World');
+    });
+
+    testWidgets('TITLE-03 ignores LF and all subsequent content', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(
+        tester,
+        '01',
+        utf8.encode('First line\nIgnored line\n'),
+      );
+
+      await pumpPage(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'First line');
+      expect(find.text('Ignored line'), findsNothing);
+    });
+
+    testWidgets('TITLE-04 accepts title without trailing newline', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('No newline'));
+
+      await pumpPage(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'No newline');
+    });
+
+    testWidgets('TITLE-05 missing title displays no title or error', (
+      WidgetTester tester,
+    ) async {
+      await tester.runAsync(() => fixture.addLesson('c03_p001_a_missing'));
+      await tester.runAsync(() => controller.changeChapter('03'));
+      await pumpPage(tester);
+
+      expect(chapterTitle(), findsNothing);
+      expect(tester.takeException(), isNull);
+      expect(controller.error, isNull);
+    });
+
+    testWidgets('TITLE-06 navigation updates title without stale text', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('Chapter one\n'));
+      await writeChapterTitle(tester, '02', utf8.encode('Chapter two\n'));
+      await pumpPage(tester);
+      expect(find.text('Chapter one'), findsOneWidget);
+
+      await enterChapterAndBlur(tester, '02');
+
+      expect(find.text('Chapter one'), findsNothing);
+      expect(tester.widget<Text>(chapterTitle()).data, 'Chapter two');
+    });
+
+    testWidgets('TITLE-07 Refresh Chapter rereads changed title.txt', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('Before refresh\n'));
+      await pumpPage(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'Before refresh');
+
+      await writeChapterTitle(tester, '01', utf8.encode('After refresh\n'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh Chapter'));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'After refresh');
+    });
+
+    testWidgets('TITLE-08 preserves geometry and ellipsizes long title', (
+      WidgetTester tester,
+    ) async {
+      final String longTitle = 'A very long chapter title ' * 12;
+      await writeChapterTitle(tester, '01', utf8.encode('$longTitle\n'));
+      await pumpPage(tester, size: const Size(1280, 720));
+
+      final Rect fieldRect = tester.getRect(chapterField());
+      final Rect clearRect = tester.getRect(find.byTooltip('Clear chapter'));
+      final Rect refreshRect = tester.getRect(
+        find.widgetWithText(OutlinedButton, 'Refresh Chapter'),
+      );
+      final Text title = tester.widget<Text>(chapterTitle());
+      final Rect titleRect = tester.getRect(chapterTitle());
+
+      expect(fieldRect.width, 80);
+      expect(clearRect.left - fieldRect.right, moreOrLessEquals(12));
+      expect(refreshRect.left - clearRect.right, moreOrLessEquals(20));
+      expect(titleRect.left, greaterThanOrEqualTo(refreshRect.right + 16));
+      expect(titleRect.right, lessThanOrEqualTo(1260));
+      expect(title.maxLines, 1);
+      expect(title.overflow, TextOverflow.ellipsis);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TITLE-09 reading title never changes repository or projects', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('Read only title\n'));
+      final Map<String, String> before = await snapshotRepository(tester);
+
+      await pumpPage(tester);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh Chapter'));
+      await tester.pumpAndSettle();
+
+      expect(await snapshotRepository(tester), before);
+    });
+
+    testWidgets('TITLE-10 title remains scoped to PiD Lessons', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('PiD-only title\n'));
+      await pumpPage(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD-only title');
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'My Lessons'));
+      await tester.pump();
+
+      expect(chapterTitle(), findsNothing);
+    });
+
+    testWidgets('TITLE-11 CRLF removes terminal CR before LF', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(
+        tester,
+        '01',
+        utf8.encode('CRLF title\r\nIgnored'),
+      );
+
+      await pumpPage(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'CRLF title');
+    });
   });
 
   testWidgets('Refresh Chapter reloads the currently entered chapter', (

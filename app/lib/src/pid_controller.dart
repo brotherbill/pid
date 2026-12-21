@@ -42,6 +42,7 @@ class PidController extends ChangeNotifier {
 
   LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
+  String chapterTitle = '';
   String filter = '';
   String projectFilter = '';
   String customFilter = '';
@@ -779,6 +780,7 @@ class PidController extends ChangeNotifier {
   }
 
   Future<void> _loadChapter() async {
+    chapterTitle = lessons.readChapterTitle(chapter);
     availableLessons = lessons.discoverLessons(chapter);
     selectedLesson = null;
     _setSelectedProject(null);

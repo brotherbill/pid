@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -15,6 +16,28 @@ class LessonRepository {
 
   Directory get chapterDirectory =>
       Directory(p.join(repositoryRoot, 'chapter'));
+
+  String readChapterTitle(String chapter) {
+    final File file = File(
+      p.join(chapterDirectory.path, 'c$chapter', 'title.txt'),
+    );
+    if (!file.existsSync()) {
+      return '';
+    }
+    final List<int> bytes = file.readAsBytesSync();
+    String decoded = utf8.decode(bytes);
+    if (decoded.startsWith('\ufeff')) {
+      decoded = decoded.substring(1);
+    }
+    final int lf = decoded.indexOf('\n');
+    if (lf < 0) {
+      return decoded;
+    }
+    final String retained = decoded.substring(0, lf);
+    return retained.endsWith('\r')
+        ? retained.substring(0, retained.length - 1)
+        : retained;
+  }
 
   List<Lesson> discoverLessons(String chapter) {
     final Directory chapterRoot = Directory(
