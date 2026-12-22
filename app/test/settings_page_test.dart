@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,6 +45,33 @@ class _VsCode extends VsCodeIntegration {
   @override
   Future<void> launch(Project project, {ToolStatus? tools}) async {
     launches++;
+  }
+}
+
+class _ResetUiController extends PidController {
+  _ResetUiController({
+    required super.lessons,
+    required super.settings,
+    required super.projects,
+    required super.customLessons,
+    required super.vsCode,
+    this.resetOperation,
+    super.executablePath,
+  }) {
+    busy = false;
+  }
+
+  final Future<bool> Function()? resetOperation;
+  int resetCalls = 0;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> factoryFreshReset() {
+    resetCalls++;
+    final Future<bool> Function()? operation = resetOperation;
+    return operation == null ? super.factoryFreshReset() : operation();
   }
 }
 
@@ -98,6 +126,28 @@ class _Harness {
       customLessons: CustomLessonStore(fixture.path),
       vsCode: restartedVsCode,
       executablePath: controller.executablePath,
+    );
+  }
+
+  _ResetUiController resetUiController({
+    Future<bool> Function()? resetOperation,
+  }) {
+    final ProjectStore projects = ProjectStore(
+      fixture.path,
+      activityMonitor: _Activity(),
+    );
+    final CustomLessonStore customLessons = CustomLessonStore(fixture.path);
+    final FileSettingsRepository settings = FileSettingsRepository(
+      settingsFile,
+    );
+    return _ResetUiController(
+      lessons: LessonRepository(fixture.path),
+      settings: settings,
+      projects: projects,
+      customLessons: customLessons,
+      vsCode: _VsCode(),
+      executablePath: controller.executablePath,
+      resetOperation: resetOperation,
     );
   }
 
@@ -217,7 +267,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Copy $label'));
     await tester.pumpAndSettle();
-    final ClipboardData? copied = await tester.runAsync(
+    final ClipboardData? copied = await tester.runAsync<ClipboardData?>(
       () => Clipboard.getData(Clipboard.kTextPlain),
     );
     expect(
@@ -701,7 +751,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Copy $label'));
     await tester.pumpAndSettle();
-    final ClipboardData? copied = await tester.runAsync(
+    final ClipboardData? copied = await tester.runAsync<ClipboardData?>(
       () => Clipboard.getData(Clipboard.kTextPlain),
     );
 
@@ -720,6 +770,49 @@ void main() {
 
   Finder resetAction() =>
       find.widgetWithText(FilledButton, 'Factory Fresh Reset');
+
+  Finder successMessage() => find.text(
+    'Factory Fresh Reset completed successfully.',
+  );
+
+  Future<void> openFactoryFreshDialogForFeedback(
+    WidgetTester tester,
+  ) async {
+    final Finder resetButton = find.byKey(
+      const Key('factory-fresh-reset-button'),
+    );
+    await tester.ensureVisible(resetButton);
+    await tester.pumpAndSettle();
+    await tester.tap(resetButton);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> confirmFactoryFreshReset(
+    WidgetTester tester,
+    PidController resetController,
+  ) async {
+    await openFactoryFreshDialogForFeedback(tester);
+    await tester.enterText(
+      find.byKey(const Key('factory-fresh-reset-confirmation')),
+      'Factory Fresh Reset',
+    );
+    await tester.pump();
+    await tester.tap(resetAction());
+    await tester.pump();
+    await tester.runAsync(() async {
+      for (
+        var attempt = 0;
+        attempt < 1000 &&
+            (resetController.busy || resetController.settingsBusy);
+        attempt++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(resetController.busy, isFalse);
+    expect(resetController.settingsBusy, isFalse);
+  }
 
   testWidgets('RESET-01 Settings labels Factory Fresh Reset Development Only', (
     WidgetTester tester,
@@ -847,6 +940,117 @@ void main() {
     expect(harness.controller.showOriginalEditingReminder, isTrue);
   });
 
+  testWidgets('successful reset requires acknowledgment of success', (
+    WidgetTester tester,
+  ) async {
+    final Completer<bool> resetCompletion = Completer<bool>();
+    final _ResetUiController resetController = harness.resetUiController(
+      resetOperation: () => resetCompletion.future,
+    );
+    addTearDown(resetController.dispose);
+    await pumpApp(tester, resetController);
+    await openSettings(tester);
+
+    await confirmFactoryFreshReset(tester, resetController);
+
+    expect(resetController.resetCalls, 1);
+    expect(successMessage(), findsNothing);
+    expect(
+      await tester.runAsync(() => harness.settingsFile.exists()),
+      isFalse,
+    );
+
+    resetCompletion.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(successMessage(), findsOneWidget);
+    expect(
+      find.byKey(const Key('factory-fresh-reset-success-message')),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(FilledButton, 'OK'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(successMessage(), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('factory-fresh-reset-success-ok')),
+    );
+    await tester.pumpAndSettle();
+    expect(successMessage(), findsNothing);
+  });
+
+  testWidgets('cancelled reset never displays success', (
+    WidgetTester tester,
+  ) async {
+    final _ResetUiController resetController = harness.resetUiController(
+      resetOperation: () async => false,
+    );
+    addTearDown(resetController.dispose);
+    await pumpApp(tester, resetController);
+    await openSettings(tester);
+    await openFactoryFreshDialogForFeedback(tester);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(resetController.resetCalls, 0);
+    expect(successMessage(), findsNothing);
+    expect(
+      await tester.runAsync(() => harness.settingsFile.exists()),
+      isFalse,
+    );
+  });
+
+  testWidgets('reset success is not displayed when preflight refuses reset', (
+    WidgetTester tester,
+  ) async {
+    final Directory refusedTransaction = Directory(
+      p.join(
+        harness.fixture.path,
+        'dev',
+        '.pid-factory-fresh-reset-transaction-refused',
+      ),
+    );
+    await tester.runAsync(
+      () => refusedTransaction.create(recursive: true),
+    );
+    final _ResetUiController resetController = harness.resetUiController(
+      resetOperation: () async => false,
+    );
+    addTearDown(resetController.dispose);
+    await pumpApp(tester, resetController);
+    await openSettings(tester);
+
+    await confirmFactoryFreshReset(tester, resetController);
+
+    expect(resetController.resetCalls, 1);
+    expect(successMessage(), findsNothing);
+    expect(refusedTransaction.existsSync(), isTrue);
+  });
+
+  testWidgets('reset success is not displayed before a failed commit', (
+    WidgetTester tester,
+  ) async {
+    final _ResetUiController failingController = harness.resetUiController(
+      resetOperation: () async => false,
+    );
+    addTearDown(failingController.dispose);
+    await pumpApp(tester, failingController);
+    await openSettings(tester);
+
+    await confirmFactoryFreshReset(tester, failingController);
+
+    expect(failingController.resetCalls, 1);
+    expect(successMessage(), findsNothing);
+    expect(
+      await tester.runAsync(() => harness.settingsFile.exists()),
+      isFalse,
+    );
+  });
+
   testWidgets('RESET-06 Cancel Escape and route dismissal do not mutate', (
     WidgetTester tester,
   ) async {
@@ -877,5 +1081,6 @@ void main() {
     await tester.tap(find.byTooltip('Close Factory Fresh Reset'));
     await tester.pumpAndSettle();
     expect(await original.readAsString(), contains('moon'));
+    expect(successMessage(), findsNothing);
   });
 }

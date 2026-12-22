@@ -283,6 +283,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _confirmFactoryFreshReset(BuildContext context) async {
+    final NavigatorState navigator = Navigator.of(context);
     final bool confirmed = await showDialog<bool>(
           context: context,
           barrierDismissible: true,
@@ -290,9 +291,19 @@ class _SettingsPageState extends State<SettingsPage> {
               const _FactoryFreshResetDialog(),
         ) ??
         false;
-    if (confirmed) {
-      await controller.factoryFreshReset();
+    if (!confirmed) {
+      return;
     }
+    final bool completed = await controller.factoryFreshReset();
+    if (!completed || !navigator.mounted) {
+      return;
+    }
+    await showDialog<void>(
+      context: navigator.context,
+      barrierDismissible: false,
+      builder: (BuildContext context) =>
+          const _FactoryFreshResetSuccessDialog(),
+    );
   }
 }
 
@@ -369,6 +380,39 @@ class _FactoryFreshResetDialogState extends State<_FactoryFreshResetDialog> {
           child: const Text('Factory Fresh Reset'),
         ),
       ],
+    );
+  }
+}
+
+class _FactoryFreshResetSuccessDialog extends StatelessWidget {
+  const _FactoryFreshResetSuccessDialog();
+
+  static const String message =
+      'Factory Fresh Reset completed successfully.';
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope<void>(
+      canPop: false,
+      child: AlertDialog(
+        icon: const Icon(
+          Icons.check_circle_outline,
+          semanticLabel: 'Success',
+        ),
+        title: const Text('Factory Fresh Reset complete'),
+        content: const Text(
+          message,
+          key: Key('factory-fresh-reset-success-message'),
+        ),
+        actions: <Widget>[
+          FilledButton(
+            key: const Key('factory-fresh-reset-success-ok'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -1742,6 +1742,85 @@ void main() {
     expect(proc.operations, <String>['stat:1', 'exe:1']);
   });
 
+  test(
+    'inaccessible first-seen project evidence cannot prove inactivity',
+    () async {
+      final RepositoryFixture fixture = await RepositoryFixture.create();
+      try {
+        final Lesson lesson = await fixture.addLesson(
+          'c01_p001_a_inaccessible_evidence',
+        );
+        final Project target = await ProjectStore(
+          fixture.path,
+        ).ensureDefinitiveSandbox(lesson);
+        final Map<String, String> before = await snapshotFiles(
+          target.directory,
+        );
+
+        final LinuxProjectActivityMonitor absent =
+            LinuxProjectActivityMonitor(
+              procReader: ScriptedProcFilesystemReader(),
+              processInspector: ScriptedProcessInspector(
+                const <List<int>>[<int>[]],
+              ),
+              resolveDirectory: (String path) async => path,
+              screeningConcurrency: 8,
+            );
+        expect(
+          await absent.inspect(target),
+          ProjectActivityState.inactive,
+        );
+
+        final LinuxProjectActivityMonitor active =
+            LinuxProjectActivityMonitor(
+              procReader: completeEvidence(
+                executable: projectExecutable(target),
+                cmdline: '${target.name}\u0000',
+              ),
+              processInspector: ScriptedProcessInspector(
+                const <List<int>>[<int>[123]],
+              ),
+              resolveDirectory: (String path) async => path,
+              screeningConcurrency: 8,
+            );
+        expect(await active.inspect(target), ProjectActivityState.active);
+
+        final ScriptedProcFilesystemReader inaccessible =
+            ScriptedProcFilesystemReader(
+              stats: <int, String?>{
+                123: _statRecord(123, target.name, 'S', 42),
+              },
+              onOperation: (String operation, int occurrence) {
+                if (operation == 'exe:123') {
+                  throw const FileSystemException('Permission denied');
+                }
+              },
+            );
+        final LinuxProjectActivityMonitor unknown =
+            LinuxProjectActivityMonitor(
+              procReader: inaccessible,
+              processInspector: ScriptedProcessInspector(
+                const <List<int>>[<int>[123]],
+              ),
+              resolveDirectory: (String path) async => path,
+              screeningConcurrency: 8,
+            );
+
+        expect(
+          await unknown.inspect(target),
+          ProjectActivityState.unknown,
+        );
+        expect(
+          inaccessible.operations,
+          <String>['stat:123', 'exe:123', 'exe:123'],
+        );
+        expect(await snapshotFiles(target.directory), before);
+      } finally {
+        await fixture.dispose();
+      }
+    },
+  );
+
   test('PERF-03: optimized second check prevents publication', () async {
     final RepositoryFixture fixture = await RepositoryFixture.create();
     try {

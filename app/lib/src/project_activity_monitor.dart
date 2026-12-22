@@ -1037,6 +1037,11 @@ class LinuxProjectActivityMonitor
     return screens;
   }
 
+  bool _matchesExecutableCommand(String? commandName, String executableName) =>
+      commandName != null &&
+      (commandName == executableName ||
+          (commandName.length == 15 && executableName.startsWith(commandName)));
+
   Future<ProjectActivityState> _inspectScreenedProcesses(
     List<int> pids,
     String projectExecutable,
@@ -1059,7 +1064,20 @@ class LinuxProjectActivityMonitor
       );
       final bool exact =
           _isOriginalExecutable(screen.executable, projectExecutable);
-      if (retained || exact) {
+      final LinuxProcInspectionFailureKind? failureKind =
+          screen.failure?.kind;
+      final bool inaccessiblePossibleProject =
+          (failureKind ==
+                  LinuxProcInspectionFailureKind.permissionDenied ||
+              failureKind ==
+                  LinuxProcInspectionFailureKind.missingExecutable ||
+              failureKind == LinuxProcInspectionFailureKind.unavailable) &&
+          screen.executable == null &&
+          _matchesExecutableCommand(
+            screen.stat?.commandName,
+            p.posix.basename(projectExecutable),
+          );
+      if (retained || exact || inaccessiblePossibleProject) {
         relevantPids.add(screen.pid);
         if (retainedIdentity != null &&
             screen.stat != null &&
