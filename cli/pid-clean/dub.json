@@ -1,0 +1,23 @@
+{
+  "name": "pid-clean",
+  "description": "Validates authoritative PiD generated-artifact registrations.",
+  "targetType": "library",
+  "sourceFiles": ["source/pid/generated_artifacts.d"],
+  "configurations": [
+    {
+      "name": "library",
+      "targetType": "library",
+      "sourceFiles": ["source/pid/generated_artifacts.d"]
+    },
+    {
+      "name": "unittest",
+      "targetType": "executable",
+      "sourceFiles": [
+        "source/pid/generated_artifacts.d",
+        "tests/pid_generated_artifacts_red.d"
+      ],
+      "mainSourceFile": "tests/pid_generated_artifacts_red.d",
+      "buildOptions": ["unittests"]
+    }
+  ]
+}

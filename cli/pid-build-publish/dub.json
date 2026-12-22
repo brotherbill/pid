@@ -1,0 +1,21 @@
+{
+  "name": "pid-build-publish",
+  "description": "Tests PiD build-publication recovery state machines.",
+  "dependencies": {
+    "pid-clean": {
+      "path": "../pid-clean"
+    }
+  },
+  "targetType": "executable",
+  "sourcePaths": ["source"],
+  "mainSourceFile": "tests/pid_build_publication_recovery_red.d",
+  "configurations": [
+    {
+      "name": "unittest",
+      "targetType": "executable",
+      "sourcePaths": ["source", "tests"],
+      "mainSourceFile": "tests/pid_build_publication_recovery_red.d",
+      "buildOptions": ["unittests"]
+    }
+  ]
+}
