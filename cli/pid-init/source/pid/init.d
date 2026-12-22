@@ -1651,6 +1651,11 @@ private void execute(
         enforcePlannedTargetIsMissing(operation.path, symlinkProbe);
         if (operation.path == paths.settingsFile)
         {
+            reconcileSettingsAtStartup(
+                paths.settingsFile,
+                settingsRecoveryIo,
+                settingsRecoveryObserver
+            );
             try
             {
                 initializeSettingsFile(
@@ -1674,6 +1679,57 @@ private void execute(
             mkdir(operation.path);
         }
     }
+}
+
+private void reconcileSettingsAtStartup(
+    const string settingsFile,
+    SettingsRecoveryIo recoveryIo,
+    void delegate(SettingsRecoveryReport) recoveryObserver
+)
+{
+    auto report = recoverSettingsDirectory(
+        dirName(settingsFile),
+        "",
+        recoveryIo
+    );
+    const bool unresolvedOwnedArtifacts =
+        hasUnresolvedOwnedArtifacts(report);
+    if (report.cleanupError.length != 0 ||
+        unresolvedOwnedArtifacts)
+    {
+        report.primaryError =
+            "Startup Settings reconciliation failed before preparation.";
+        if (recoveryObserver !is null)
+        {
+            recoveryObserver(report);
+        }
+        throw new PidInitException(
+            formatSettingsRecoveryFailure(report.primaryError, report)
+        );
+    }
+    if (report.outcome != SettingsRecoveryOutcome.NOT_PUBLISHED)
+    {
+        throw new PidInitException(
+            "Startup Settings reconciliation did not establish " ~
+            "NOT_PUBLISHED state."
+        );
+    }
+    if (recoveryObserver !is null)
+    {
+        recoveryObserver(report);
+    }
+}
+
+private bool hasUnresolvedOwnedArtifacts(SettingsRecoveryReport report)
+{
+    foreach (artifact; report.ownedArtifacts)
+    {
+        if (report.preservedArtifacts.canFind(artifact))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 private void enforcePlannedTargetIsMissing(

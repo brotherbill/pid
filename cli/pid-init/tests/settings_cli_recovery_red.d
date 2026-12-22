@@ -145,7 +145,7 @@ unittest
     candidateIo.flush = (string path) {
         throw new Exception("preparation primary failure");
     };
-    int recoveryCalls;
+    SettingsRecoveryReport[] reports;
 
     const output = fixture.run(
         [],
@@ -153,12 +153,29 @@ unittest
         SettingsPublicationIo.init,
         SettingsRecoveryIo.init,
         (SettingsRecoveryReport report) {
-            recoveryCalls++;
+            reports ~= report;
         }
     );
 
     assert(output.exitCode != 0, "RCI-01");
-    assert(recoveryCalls == 1, "RCI-01");
+    assert(reports.length == 2, "RCI-01");
+    assert(
+        reports[0].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-01"
+    );
+    assert(reports[0].primaryError.length == 0, "RCI-01");
+    assert(
+        reports[1].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-01"
+    );
+    assert(
+        reports[1].primaryError.canFind("preparation primary failure"),
+        "RCI-01"
+    );
+    assert(
+        output.stderrText.canFind("preparation primary failure"),
+        "RCI-01"
+    );
 }
 
 unittest
@@ -169,8 +186,7 @@ unittest
     publicationIo.beforePublish = (string destination) {
         throw new Exception("publication primary failure");
     };
-    int recoveryCalls;
-    SettingsRecoveryReport observed;
+    SettingsRecoveryReport[] reports;
 
     const output = fixture.run(
         [],
@@ -178,15 +194,29 @@ unittest
         publicationIo,
         SettingsRecoveryIo.init,
         (SettingsRecoveryReport report) {
-            recoveryCalls++;
-            observed = report;
+            reports ~= report;
         }
     );
 
     assert(output.exitCode != 0, "RCI-02");
-    assert(recoveryCalls == 1, "RCI-02");
-    assert(observed.primaryError.canFind("publication primary failure"),
-        "RCI-02");
+    assert(reports.length == 2, "RCI-02");
+    assert(
+        reports[0].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-02"
+    );
+    assert(reports[0].primaryError.length == 0, "RCI-02");
+    assert(
+        reports[1].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-02"
+    );
+    assert(
+        reports[1].primaryError.canFind("publication primary failure"),
+        "RCI-02"
+    );
+    assert(
+        output.stderrText.canFind("publication primary failure"),
+        "RCI-02"
+    );
 }
 
 unittest
@@ -318,7 +348,7 @@ unittest
     candidateIo.flush = (string path) {
         throw new Exception("trigger live recovery");
     };
-    SettingsRecoveryReport observed;
+    SettingsRecoveryReport[] reports;
 
     const output = fixture.run(
         [],
@@ -326,12 +356,31 @@ unittest
         SettingsPublicationIo.init,
         SettingsRecoveryIo.init,
         (SettingsRecoveryReport report) {
-            observed = report;
+            reports ~= report;
         }
     );
 
     assert(output.exitCode != 0, "RCI-07");
-    assert(observed.ownedArtifacts.canFind(abandoned.path), "RCI-07");
+    assert(reports.length == 2, "RCI-07");
+    assert(
+        reports[0].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-07"
+    );
+    assert(reports[0].primaryError.length == 0, "RCI-07");
+    assert(reports[0].ownedArtifacts.canFind(abandoned.path), "RCI-07");
+    assert(!exists(abandoned.path), "RCI-07");
+    assert(
+        reports[1].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-07"
+    );
+    assert(
+        reports[1].primaryError.canFind("trigger live recovery"),
+        "RCI-07"
+    );
+    assert(
+        output.stderrText.canFind("trigger live recovery"),
+        "RCI-07"
+    );
     assert(!exists(fixture.settingsFile), "RCI-07");
 }
 
@@ -413,7 +462,7 @@ unittest
     auto fixture = Fixture.create();
     scope (exit) fixture.dispose();
     mkdirRecurse(fixture.settingsDirectory);
-    prepareSettingsCandidate(
+    const abandoned = prepareSettingsCandidate(
         fixture.settingsDirectory,
         "rci-10-abandoned",
         fixture.candidateIo()
@@ -445,8 +494,37 @@ unittest
         (SettingsRecoveryReport report) {}
     );
 
-    assert(reports.length == 2, "RCI-10");
-    assert(reports[0].outcome == reports[1].outcome, "RCI-10");
+    assert(reports.length == 4, "RCI-10");
+    assert(
+        reports[0].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-10"
+    );
+    assert(reports[0].primaryError.length == 0, "RCI-10");
+    assert(reports[0].ownedArtifacts.canFind(abandoned.path), "RCI-10");
+    assert(!exists(abandoned.path), "RCI-10");
+    assert(
+        reports[1].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-10"
+    );
+    assert(
+        reports[1].primaryError.canFind("repeatable primary failure"),
+        "RCI-10"
+    );
+    assert(
+        reports[2].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-10"
+    );
+    assert(reports[2].primaryError.length == 0, "RCI-10");
+    assert(
+        reports[3].outcome == SettingsRecoveryOutcome.NOT_PUBLISHED,
+        "RCI-10"
+    );
+    assert(
+        reports[3].primaryError.canFind("repeatable primary failure"),
+        "RCI-10"
+    );
+    assert(reports[0].outcome == reports[2].outcome, "RCI-10");
+    assert(reports[1].outcome == reports[3].outcome, "RCI-10");
     assert(equal(snapshot(fixture.settingsDirectory), afterFirst), "RCI-10");
 }
 
