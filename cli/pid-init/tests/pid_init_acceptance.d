@@ -145,7 +145,7 @@ unittest
     fixture.command().run();
     const settings = readSettings(fixture.settingsFile);
     assert(settings["selectedChapter"].str == "01", "INIT-02");
-    assert(settings["pidTheme"].str == "Sun", "INIT-02");
+    assert(settings["pidTheme"].str == "sun", "INIT-02");
     assert(
         settings["showOriginalEditingReminder"].type == JSONType.true_,
         "INIT-02"
