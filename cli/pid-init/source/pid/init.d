@@ -26,6 +26,7 @@ import std.path :
     baseName;
 import std.stdio : File;
 import std.string : endsWith, startsWith, toLower, toStringz;
+import std.uuid : randomUUID;
 
 version (linux)
 {
@@ -133,6 +134,10 @@ struct PidInitCommand
     PidPaths paths;
     void delegate() resetInvoker;
     bool delegate(string) symlinkProbe = null;
+    SettingsCandidateIo settingsCandidateIo;
+    SettingsPublicationIo settingsPublicationIo;
+    SettingsRecoveryIo settingsRecoveryIo;
+    void delegate(SettingsRecoveryReport) settingsRecoveryObserver;
 
     this(
         PidPaths paths,
@@ -158,7 +163,15 @@ struct PidInitCommand
                 false
             );
         }
-        execute(normalized, operations, symlinkProbe);
+        execute(
+            normalized,
+            operations,
+            symlinkProbe,
+            settingsCandidateIo,
+            settingsPublicationIo,
+            settingsRecoveryIo,
+            settingsRecoveryObserver
+        );
         return PidInitReport(
             operations.dup,
             false,
@@ -1620,7 +1633,11 @@ private void addMissingDirectory(
 private void execute(
     const PidPaths paths,
     const PidOperation[] operations,
-    bool delegate(string) symlinkProbe
+    bool delegate(string) symlinkProbe,
+    SettingsCandidateIo settingsCandidateIo,
+    SettingsPublicationIo settingsPublicationIo,
+    SettingsRecoveryIo settingsRecoveryIo,
+    void delegate(SettingsRecoveryReport) settingsRecoveryObserver
 )
 {
     foreach (operation; operations)
@@ -1634,7 +1651,23 @@ private void execute(
         enforcePlannedTargetIsMissing(operation.path, symlinkProbe);
         if (operation.path == paths.settingsFile)
         {
-            createSettingsFile(paths.settingsFile);
+            try
+            {
+                initializeSettingsFile(
+                    paths.settingsFile,
+                    settingsCandidateIo,
+                    settingsPublicationIo
+                );
+            }
+            catch (Exception primaryError)
+            {
+                throw settingsRecoveryFailure(
+                    paths.settingsFile,
+                    primaryError.msg,
+                    settingsRecoveryIo,
+                    settingsRecoveryObserver
+                );
+            }
         }
         else
         {
@@ -1657,12 +1690,98 @@ private void enforcePlannedTargetIsMissing(
     validateDirectoryTargetAndAncestors(path, symlinkProbe);
 }
 
-private void createSettingsFile(const string path)
+private void initializeSettingsFile(
+    const string path,
+    SettingsCandidateIo candidateIo,
+    SettingsPublicationIo publicationIo
+)
 {
-    auto output = File(path, "wx");
-    scope (exit) output.close();
-    output.write(factoryFreshSettingsJson());
-    output.flush();
+    if (candidateIo.candidatePath is null)
+    {
+        candidateIo.candidatePath = (
+            string directory,
+            string identity
+        ) => buildPath(directory, identity ~ ".candidate");
+    }
+    const string settingsDirectory = dirName(path);
+    const string transactionIdentity =
+        "pid-init-" ~ randomUUID().toString();
+    const PreparedSettingsCandidate candidate = prepareSettingsCandidate(
+        settingsDirectory,
+        transactionIdentity,
+        candidateIo
+    );
+    if (!candidate.validated || !candidate.publishable)
+    {
+        throw new PidInitException(
+            "The prepared Settings candidate is not publishable."
+        );
+    }
+    publishSettingsCandidate(
+        candidate,
+        settingsDirectory,
+        publicationIo
+    );
+}
+
+private PidInitException settingsRecoveryFailure(
+    const string settingsFile,
+    const string primaryError,
+    SettingsRecoveryIo recoveryIo,
+    void delegate(SettingsRecoveryReport) recoveryObserver
+)
+{
+    const string settingsDirectory = dirName(settingsFile);
+    try
+    {
+        auto report = recoverSettingsDirectory(
+            settingsDirectory,
+            primaryError,
+            recoveryIo
+        );
+        if (recoveryObserver !is null)
+        {
+            recoveryObserver(report);
+        }
+        return new PidInitException(
+            formatSettingsRecoveryFailure(primaryError, report)
+        );
+    }
+    catch (Exception recoveryError)
+    {
+        return new PidInitException(
+            primaryError ~
+            "\nSettings recovery failed: " ~ recoveryError.msg
+        );
+    }
+}
+
+private string formatSettingsRecoveryFailure(
+    const string primaryError,
+    SettingsRecoveryReport report
+)
+{
+    string message = primaryError ~
+        "\nSettings recovery outcome: " ~
+        recoveryOutcomeText(report.outcome);
+    if (report.cleanupError.length != 0)
+    {
+        message ~= "\nSettings cleanup error: " ~ report.cleanupError;
+    }
+    return message;
+}
+
+private string recoveryOutcomeText(SettingsRecoveryOutcome outcome)
+{
+    final switch (outcome)
+    {
+        case SettingsRecoveryOutcome.NOT_PUBLISHED:
+            return "NOT_PUBLISHED";
+        case SettingsRecoveryOutcome.PUBLISHED:
+            return "PUBLISHED";
+        case SettingsRecoveryOutcome.INDETERMINATE_DURABILITY:
+            return "INDETERMINATE_DURABILITY";
+    }
 }
 
 private string validateSettingsCandidatePath(
