@@ -380,6 +380,106 @@ void main() {
     expect(persisted.projects, hasLength(1));
   });
 
+  testWidgets('MY-LEARNING-TERMINOLOGY labels tab and one count', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    final CustomLesson lesson = (await tester.runAsync(
+      () => controller.customLessons.createLesson('My Lesson', 'Program'),
+    ))!;
+    controller.availableCustomLessons = <CustomLesson>[lesson];
+    controller.selectedCustomLesson = lesson;
+    controller.availableCustomProjects = lesson.projects;
+    controller.selectedCustomProject = lesson.firstProject;
+    await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+
+    expect(find.text('My Learning'), findsOneWidget);
+    expect(find.text('My Lessons'), findsNothing);
+    expect(find.text('PiD Lessons'), findsOneWidget);
+    expect(find.text('1 Custom Learning'), findsOneWidget);
+    expect(find.text('1 Custom Lessons'), findsNothing);
+    final OutlinedButton selected = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'My Learning'),
+    );
+    expect(
+      selected.style?.backgroundColor?.resolve(<WidgetState>{}),
+      isNotNull,
+    );
+  });
+
+  testWidgets('MY-LEARNING-TERMINOLOGY renders zero count', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+    await tester.pump();
+
+    expect(find.text('0 Custom Learning'), findsOneWidget);
+    expect(find.text('0 Custom Lessons'), findsNothing);
+  });
+
+  testWidgets('MY-LEARNING-TERMINOLOGY renders multiple count', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    final CustomLesson first = (await tester.runAsync(
+      () => controller.customLessons.createLesson('First', 'Program'),
+    ))!;
+    await tester.runAsync(
+      () => controller.customLessons.createLesson('Second', 'Program'),
+    );
+    controller.availableCustomLessons =
+        await tester.runAsync(controller.customLessons.discoverLessons) ??
+        <CustomLesson>[];
+    await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+    controller.selectedCustomLesson = first;
+    controller.availableCustomProjects = first.projects;
+    controller.selectedCustomProject = first.firstProject;
+    controller.notifyListeners();
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('2 Custom Learning'), findsOneWidget);
+    expect(find.text('2 Custom Lessons'), findsNothing);
+    expect(controller.availableCustomLessons, hasLength(2));
+  });
+
+  testWidgets('MY-LEARNING-TERMINOLOGY activates the existing tab', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PiD Lessons'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'My Lessons'), findsNothing);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'My Learning'));
+    await tester.pump();
+    await tester.runAsync(() async {
+      for (var attempt = 0; attempt < 1000 && controller.busy; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pump();
+
+    expect(controller.tab, LessonTab.myLessons);
+    expect(find.text('0 Custom Learning'), findsOneWidget);
+  });
+
   testWidgets('R11 My Lessons highlights and exposes selected neighbors', (
     WidgetTester tester,
   ) async {

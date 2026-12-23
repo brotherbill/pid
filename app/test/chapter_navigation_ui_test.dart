@@ -813,7 +813,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final OutlinedButton selected = tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, 'My Lessons'),
+      find.widgetWithText(OutlinedButton, 'My Learning'),
     );
     final OutlinedButton unselected = tester.widget<OutlinedButton>(
       find.widgetWithText(OutlinedButton, 'PiD Lessons'),

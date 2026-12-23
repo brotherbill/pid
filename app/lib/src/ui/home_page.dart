@@ -454,7 +454,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     context,
                     selected: controller.tab == LessonTab.myLessons,
                   ),
-                  child: const Text('My Lessons'),
+                  child: const Text('My Learning'),
                 ),
                 const SizedBox(width: 24),
                 Row(
@@ -1884,7 +1884,7 @@ class _CustomLessonsPanelState extends State<_CustomLessonsPanel> {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    '${widget.controller.availableCustomLessons.length} Custom Lessons',
+                    '${widget.controller.availableCustomLessons.length} Custom Learning',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
