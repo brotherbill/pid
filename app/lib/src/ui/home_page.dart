@@ -91,9 +91,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _activityDetailsExpanded = false;
         _lastDiagnosticProjectId = selectedProjectId;
         _lastDiagnosticTab = selectedTab;
-        if (!_chapterFocusNode.hasFocus) {
-          _chapterController.text = widget.controller?.chapter ?? '01';
-        }
+      }
+      if (!_chapterFocusNode.hasFocus) {
+        _chapterController.text = widget.controller?.chapter ?? '01';
       }
       if (widget.controller?.busy == false) {
         _busyClickAnchor = null;

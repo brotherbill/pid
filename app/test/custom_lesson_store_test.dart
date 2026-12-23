@@ -74,12 +74,16 @@ void main() {
       final CustomLesson lesson = await store.createLesson(
         'My first lesson',
         'Hello World',
+        chapter: '01',
       );
 
       expect(lesson.name, 'My first lesson');
+      expect(lesson.chapter, '01');
       expect(lesson.projects, hasLength(1));
-      expect(lesson.projects.single.name, 'Hello World');
+      expect(lesson.projects.single.name, 'A Hello World');
       expect(lesson.projects.single.kind, ProjectKind.custom);
+      expect(lesson.projects.single.isOriginal, isFalse);
+      expect(lesson.projects.single.allocatedSequence, 1);
       expect(
         await lesson.projects.single.sourceFile.readAsString(),
         allOf(contains('void main()'), contains('Hello World')),
@@ -105,6 +109,84 @@ void main() {
     },
   );
 
+  test('lesson chapter ownership survives restart and filters discovery', () async {
+    final CustomLesson chapterOne = await store.createLesson(
+      'Chapter One',
+      'One',
+      chapter: '01',
+    );
+    final CustomLesson chapterNinetyNine = await store.createLesson(
+      'Chapter Ninety Nine',
+      'Nine',
+      chapter: '99',
+    );
+
+    final CustomLessonStore restarted = CustomLessonStore(fixture.path);
+    expect(
+      (await restarted.discoverLessons(chapter: '01'))
+          .map((CustomLesson lesson) => lesson.id),
+      <String>[chapterOne.id],
+    );
+    expect(
+      (await restarted.discoverLessons(chapter: '99'))
+          .map((CustomLesson lesson) => lesson.id),
+      <String>[chapterNinetyNine.id],
+    );
+    expect(chapterOne.chapter, '01');
+    expect(chapterNinetyNine.chapter, '99');
+  });
+
+  test('invalid and chapterless lesson creation cannot mutate storage', () async {
+    await expectLater(
+      store.createLesson('Invalid Chapter', 'Program', chapter: '00'),
+      throwsA(isA<PidException>()),
+    );
+    expect(await store.discoverLessons(), isEmpty);
+  });
+
+  test('chapterless legacy lesson metadata is rejected and preserved', () async {
+    final Directory legacy = await Directory(
+      p.join(store.customDirectory.path, 'legacy-id'),
+    ).create(recursive: true);
+    final File manifest = File(
+      p.join(legacy.path, CustomLessonStore.lessonManifestFileName),
+    );
+    const String contents = '{"schemaVersion":1,"id":"legacy-id"}';
+    await manifest.writeAsString(contents);
+
+    await expectLater(store.discoverLessons(), throwsA(isA<PidException>()));
+    expect(await manifest.readAsString(), contents);
+  });
+
+  test('project sequence is local to each lesson', () async {
+    final CustomLesson first = await store.createLesson(
+      'First',
+      'Initial',
+      chapter: '01',
+    );
+    final CustomLesson second = await store.createLesson(
+      'Second',
+      'Initial',
+      chapter: '01',
+    );
+
+    final Project firstNext = await store.cloneProject(
+      first.projects.single,
+      'Next',
+    );
+    final Project secondNext = await store.cloneProject(
+      second.projects.single,
+      'Next',
+    );
+
+    expect(first.projects.single.allocatedPrefix, 'A');
+    expect(second.projects.single.allocatedPrefix, 'A');
+    expect(firstNext.allocatedPrefix, 'B');
+    expect(secondNext.allocatedPrefix, 'B');
+    expect(firstNext.originLessonId, first.id);
+    expect(secondNext.originLessonId, second.id);
+  });
+
   test(
     'custom projects are independent and discovered after restart',
     () async {
@@ -125,7 +207,7 @@ void main() {
       expect(discovered, hasLength(1));
       expect(
         discovered.single.projects.map((Project project) => project.name),
-        <String>['First Attempt', 'Second Attempt'],
+        <String>['A First Attempt', 'Second Attempt'],
       );
       expect(
         await discovered.single.projects
@@ -252,14 +334,14 @@ void main() {
           lesson,
           sortBy: CustomLessonSort.name,
         )).map((Project project) => project.name),
-        <String>['Alpha', 'Beta', 'Gamma'],
+        <String>['A Alpha', 'Beta', 'Gamma'],
       );
       expect(
         (await store.discoverProjects(
           lesson,
           sortBy: CustomLessonSort.mostRecent,
         )).map((Project project) => project.name),
-        <String>['Gamma', 'Alpha', 'Beta'],
+        <String>['Gamma', 'A Alpha', 'Beta'],
       );
     },
   );
@@ -274,6 +356,7 @@ void main() {
       final CustomLesson escaped = CustomLesson(
         id: lesson.id,
         name: lesson.name,
+        chapter: lesson.chapter,
         createdAt: lesson.createdAt,
         lastOpenedAt: lesson.lastOpenedAt,
         directory: outside,
@@ -329,16 +412,17 @@ void main() {
       'Variants',
       'Original',
     );
-    final Project original = lesson.projects.single;
-    await original.sourceFile.writeAsString('selected edit\n');
-    await File(p.join(original.directory.path, 'doc', 'notes.txt'))
+    final Project initial = lesson.projects.single;
+    expect(initial.isOriginal, isFalse);
+    await initial.sourceFile.writeAsString('selected edit\n');
+    await File(p.join(initial.directory.path, 'doc', 'notes.txt'))
         .create(recursive: true)
         .then((File file) => file.writeAsString('copy me'));
-    await File(p.join(original.directory.path, 'ignored.pdb'))
+    await File(p.join(initial.directory.path, 'ignored.pdb'))
         .writeAsString('discard');
 
     final Project variant = await store.createVariant(
-      original,
+      initial,
       'Experiment',
       prepareProject: (Project project) async {
         await File(p.join(project.directory.path, '.generated'))
@@ -347,7 +431,7 @@ void main() {
     );
 
     expect(variant.isOriginal, isFalse);
-    expect(original.isOriginal, isTrue);
+    expect(initial.isOriginal, isFalse);
     expect(await variant.sourceFile.readAsString(), 'selected edit\n');
     expect(
       await File(p.join(variant.directory.path, 'doc', 'notes.txt'))
@@ -383,7 +467,7 @@ void main() {
     );
     expect(
       await rediscovered.projects
-          .singleWhere((Project project) => project.isOriginal)
+          .singleWhere((Project project) => project.allocatedSequence == 1)
           .sourceFile
           .readAsString(),
       contains('Hello World'),
@@ -403,12 +487,12 @@ void main() {
         one.projects.single,
         'SHARED',
       );
-      expect(repeated.name, 'B SHARED');
+      expect(repeated.name, 'C SHARED');
     },
   );
 
   test(
-    'J: custom rename preserves stable identity and protects Original',
+    'J: custom rename preserves stable identity for every project',
     () async {
       final CustomLesson lesson = await store.createLesson('Rename', 'Start');
       final Project original = lesson.projects.single;
@@ -425,16 +509,14 @@ void main() {
         rediscovered.projects
             .singleWhere((Project project) => project.id == variant.id)
             .name,
-        'A After',
+        'B After',
       );
-      await expectLater(
-        store.renameProject(original, 'Changed'),
-        throwsA(isA<PidException>()),
-      );
+      final Project renamedInitial = await store.renameProject(original, 'Changed');
+      expect(renamedInitial.name, 'A Changed');
     },
   );
 
-  test('K: custom deletion preserves siblings and protects Original', () async {
+  test('K: custom deletion preserves siblings without an Original project', () async {
     final CustomLesson lesson = await store.createLesson('Delete', 'Start');
     final Project original = lesson.projects.single;
     final Project first = await store.createVariant(original, 'First');
@@ -445,9 +527,8 @@ void main() {
     expect(await original.directory.exists(), isTrue);
     expect(await second.directory.exists(), isTrue);
     expect(await first.directory.exists(), isFalse);
-    await expectLater(
-      store.deleteProject(original),
-      throwsA(isA<PidException>()),
-    );
+    await store.deleteProject(original);
+    expect(await original.directory.exists(), isFalse);
+    expect(await second.directory.exists(), isTrue);
   });
 }

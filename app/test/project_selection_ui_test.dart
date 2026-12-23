@@ -1369,7 +1369,7 @@ void main() {
     );
   });
 
-  testWidgets('UI-05 custom action visibility follows Original selection', (
+  testWidgets('UI-05 custom action visibility follows selected project', (
     WidgetTester tester,
   ) async {
     final CustomLesson lesson = (await tester.runAsync(
@@ -1392,11 +1392,19 @@ void main() {
       ..selectedCustomProject = lesson.projects.single;
     await pumpPage(tester);
 
-    expect(find.byTooltip('Rename Program Variant'), findsNothing);
+    expect(find.byTooltip('Rename Program Variant'), findsOneWidget);
     final Finder delete = find.byTooltip(
-      'Delete Program Variant\nDelete Original',
+      'Delete Program Variant\nDelete A Original',
     );
-    expect(delete, findsNothing);
+    expect(delete, findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.ancestor(of: delete, matching: find.byType(IconButton)),
+          )
+          .onPressed,
+      isNotNull,
+    );
 
     controller.selectedCustomProject = variant;
     controller.notifyListeners();
@@ -1409,7 +1417,8 @@ void main() {
     controller.selectedCustomProject = lesson.projects.single;
     controller.notifyListeners();
     await tester.pump();
-    expect(deleteVariantAction(), findsNothing);
+    expect(deleteVariantAction(), findsOneWidget);
+    expect(tester.widget<IconButton>(deleteVariantAction()).onPressed, isNotNull);
   });
 
   testWidgets(
@@ -1642,7 +1651,7 @@ void main() {
     );
 
     testWidgets(
-      'My Lessons right-click menus match Original and variant eligibility',
+      'My Learning right-click menus expose all project actions',
       (WidgetTester tester) async {
         final CustomLesson lesson = (await tester.runAsync(
           () => controller.customLessons.createLesson(
@@ -1667,12 +1676,14 @@ void main() {
           ..selectedCustomProject = variant;
         await pumpPage(tester);
 
-        await openProjectContextMenu(tester, 'Original');
-        expect(contextMenuItems(), findsNWidgets(2));
-        expect(controller.selectedCustomProject?.isOriginal, isTrue);
+        await openProjectContextMenu(tester, 'A Original');
+        expect(contextMenuItems(), findsNWidgets(4));
+        expect(controller.selectedCustomProject?.isOriginal, isFalse);
         expect(contextMenuLabels(tester), <String>[
           'Open in VS Code',
           'New Program Variant',
+          'Rename Program Variant',
+          'Delete Program Variant',
         ]);
         await tester.tapAt(const Offset(10, 10));
         await tester.pumpAndSettle();
@@ -4019,6 +4030,7 @@ void main() {
           final CustomLesson lesson = CustomLesson(
             id: 'custom-lesson',
             name: 'My Lesson',
+            chapter: '01',
             createdAt: DateTime(2026),
             lastOpenedAt: null,
             directory: Directory(fixture.path),

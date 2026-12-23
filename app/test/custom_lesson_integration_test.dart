@@ -16,9 +16,31 @@ import 'package:pid/src/vscode_integration.dart';
 
 import 'support/repository_fixture.dart';
 
-class _Settings implements SettingsRepository {
+class _Settings
+    implements
+        SettingsRepository,
+        LearningAreaSettingsRepository,
+        MyLearningChapterSettingsRepository {
   CustomLessonSort lessonSort = CustomLessonSort.name;
   CustomLessonSort projectSort = CustomLessonSort.name;
+  String learningArea = FileSettingsRepository.pidLessonsArea;
+  String myLearningChapter = '01';
+
+  @override
+  Future<String> loadLearningArea() async => learningArea;
+
+  @override
+  Future<void> saveLearningArea(String area) async {
+    learningArea = area;
+  }
+
+  @override
+  Future<String> loadMyLearningChapter() async => myLearningChapter;
+
+  @override
+  Future<void> saveMyLearningChapter(String chapter) async {
+    myLearningChapter = chapter;
+  }
 
   @override
   Future<String> loadSelectedChapter() async => '01';
@@ -126,9 +148,9 @@ void main() {
   });
 
   test('creates, discovers, launches, and deletes custom work', () async {
-    await controller.createCustomLesson('My Lesson', 'Original');
+    await controller.createCustomLesson('My Lesson', 'Program');
     expect(controller.selectedCustomLesson?.name, 'My Lesson');
-    expect(controller.selectedCustomProject?.name, 'Original');
+    expect(controller.selectedCustomProject?.name, 'A Program');
     expect(
       await File(
         p.join(
@@ -168,13 +190,13 @@ void main() {
     'custom variant copies selected project and preserves original',
     () async {
       await controller.createCustomLesson('Variants', 'Original');
-      final Project original = controller.selectedCustomProject!;
+      final Project initial = controller.selectedCustomProject!;
 
       await controller.createVariant('Experiment');
       final Project experiment = controller.selectedCustomProject!;
-      expect(experiment.name, 'A Experiment');
+      expect(experiment.name, 'B Experiment');
       expect(experiment.isOriginal, isFalse);
-      expect(original.isOriginal, isTrue);
+      expect(initial.isOriginal, isFalse);
 
       await experiment.sourceFile.writeAsString('experiment edit\n');
       await controller.createVariant('Experiment2');
@@ -182,7 +204,7 @@ void main() {
         await controller.selectedCustomProject!.sourceFile.readAsString(),
         'experiment edit\n',
       );
-      expect(await original.sourceFile.readAsString(), contains('Hello World'));
+      expect(await initial.sourceFile.readAsString(), contains('Hello World'));
     },
   );
 
@@ -207,23 +229,23 @@ void main() {
 
   test('custom variant rename delete and original protection', () async {
     await controller.createCustomLesson('Variants', 'Original');
-    final Project original = controller.selectedCustomProject!;
+    final Project initial = controller.selectedCustomProject!;
     await controller.createVariant('One');
     final Project one = controller.selectedCustomProject!;
 
     await controller.renameVariant('Renamed');
     expect(controller.selectedCustomProject?.id, one.id);
-    expect(controller.selectedCustomProject?.name, 'A Renamed');
+    expect(controller.selectedCustomProject?.name, 'B Renamed');
 
     await controller.deleteVariant();
     expect(controller.availableCustomProjects, hasLength(1));
-    expect(controller.selectedCustomProject?.id, original.id);
+    expect(controller.selectedCustomProject?.id, initial.id);
 
-    controller.selectCustomProject(original);
+    controller.selectCustomProject(initial);
     await controller.renameVariant('Not Allowed');
     await controller.deleteVariant();
-    expect(controller.error, isNotNull);
-    expect(controller.availableCustomProjects, hasLength(1));
+    expect(controller.error, isNull);
+    expect(controller.availableCustomProjects, isEmpty);
   });
 
   test('selected custom variant determines exact VS Code target', () async {
@@ -256,13 +278,13 @@ void main() {
 
     expect(
       restarted.availableCustomProjects.map((Project project) => project.name),
-      contains('A Persistent'),
+      contains('B Persistent'),
     );
     expect(
       restarted.availableCustomProjects
           .singleWhere((Project project) => project.id == persisted.id)
           .name,
-      'A Persistent',
+      'B Persistent',
     );
   });
 
@@ -276,6 +298,105 @@ void main() {
     expect(settings.projectSort, CustomLessonSort.mostRecent);
     expect(controller.customLessonSort, CustomLessonSort.mostRecent);
     expect(controller.customProjectSort, CustomLessonSort.mostRecent);
+  });
+
+  test('lesson ownership filters chapters and survives restart', () async {
+    await controller.changeTab(LessonTab.myLessons);
+    await controller.createCustomLesson('Chapter One', 'One');
+    final CustomLesson chapterOne = controller.selectedCustomLesson!;
+
+    await controller.changeChapter('99');
+    expect(controller.availableCustomLessons, isEmpty);
+    await controller.createCustomLesson('Chapter Ninety Nine', 'Nine');
+    final CustomLesson chapterNinetyNine = controller.selectedCustomLesson!;
+    expect(chapterOne.chapter, '01');
+    expect(chapterNinetyNine.chapter, '99');
+    expect(
+      controller.availableCustomLessons.map((CustomLesson lesson) => lesson.id),
+      <String>[chapterNinetyNine.id],
+    );
+
+    await controller.changeChapter('01');
+    expect(
+      controller.availableCustomLessons.map((CustomLesson lesson) => lesson.id),
+      <String>[chapterOne.id],
+    );
+    expect(controller.selectedCustomLesson?.id, chapterOne.id);
+    expect(
+      controller.availableCustomProjects.single.originLessonId,
+      chapterOne.id,
+    );
+
+    await controller.changeChapter('99');
+    final PidController restarted = PidController(
+      lessons: LessonRepository(fixture.path),
+      settings: settings,
+      projects: ProjectStore(fixture.path, activityMonitor: _Activity()),
+      customLessons: controller.customLessons,
+      vsCode: _VsCode(),
+    );
+    addTearDown(restarted.dispose);
+    await restarted.initialize();
+
+    expect(restarted.tab, LessonTab.myLessons);
+    expect(restarted.chapter, '99');
+    expect(restarted.selectedCustomLesson?.id, chapterNinetyNine.id);
+    expect(
+      restarted.availableCustomProjects.single.originLessonId,
+      chapterNinetyNine.id,
+    );
+  });
+
+  test('switching chapters creates no custom data', () async {
+    await controller.changeTab(LessonTab.myLessons);
+    await controller.createCustomLesson('Permanent', 'Project');
+    final List<CustomLesson> before =
+        await controller.customLessons.discoverLessons();
+
+    await controller.changeChapter('99');
+    await controller.changeChapter('01');
+
+    final List<CustomLesson> after =
+        await controller.customLessons.discoverLessons();
+    expect(after.map((CustomLesson lesson) => lesson.id),
+        before.map((CustomLesson lesson) => lesson.id));
+    expect(after.single.projects.map((Project project) => project.id),
+        before.single.projects.map((Project project) => project.id));
+  });
+
+  testWidgets('MY-LEARNING-OWNERSHIP filters the left column by chapter', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+    await tester.runAsync(
+      () => controller.createCustomLesson('Only Chapter One', 'One'),
+    );
+    final CustomLesson chapterOne = controller.selectedCustomLesson!;
+    await tester.runAsync(() => controller.changeChapter('99'));
+    await tester.runAsync(
+      () => controller.createCustomLesson('Only Chapter Ninety Nine', 'Nine'),
+    );
+    final CustomLesson chapterNinetyNine = controller.selectedCustomLesson!;
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+
+    expect(find.text(chapterNinetyNine.name), findsOneWidget);
+    expect(find.text(chapterOne.name), findsNothing);
+    expect(find.text('1 Custom Learning'), findsOneWidget);
+
+    await tester.runAsync(() => controller.changeChapter('01'));
+    await tester.pump();
+
+    expect(find.text(chapterOne.name), findsOneWidget);
+    expect(find.text(chapterNinetyNine.name), findsNothing);
+    expect(controller.selectedCustomLesson?.id, chapterOne.id);
+    expect(
+      controller.availableCustomProjects.single.originLessonId,
+      chapterOne.id,
+    );
   });
 
   test(
@@ -325,7 +446,7 @@ void main() {
     await initialized.changeTab(LessonTab.myLessons);
 
     expect(initialized.selectedCustomLesson?.name, 'My Lesson');
-    expect(initialized.selectedCustomProject?.name, 'Program');
+    expect(initialized.selectedCustomProject?.name, 'A Program');
   });
 
   testWidgets('My Lessons exposes two panes and protects Original actions', (
@@ -346,12 +467,13 @@ void main() {
     );
 
     expect(find.text('My Lesson'), findsOneWidget);
-    expect(find.text('Original'), findsOneWidget);
+    expect(find.text('Original'), findsNothing);
+    expect(find.text('A Program'), findsOneWidget);
     expect(find.text('New Lesson'), findsOneWidget);
     expect(find.text('Delete Lesson'), findsOneWidget);
-    expect(find.byTooltip('Rename Variant'), findsNothing);
+    expect(find.byTooltip('Rename Program Variant'), findsOneWidget);
     final Finder delete = find.byTooltip(
-      'Delete Program Variant\nDelete Original',
+      'Delete Program Variant\nDelete A Program',
     );
     expect(delete, findsOneWidget);
     expect(
@@ -360,7 +482,7 @@ void main() {
             find.ancestor(of: delete, matching: find.byType(IconButton)),
           )
           .onPressed,
-      isNull,
+      isNotNull,
     );
     expect(find.text('Save Project As...'), findsNothing);
 

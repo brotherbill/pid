@@ -43,8 +43,10 @@ class CustomLessonStore {
   Future<CustomLesson> createLesson(
     String requestedLessonName,
     String requestedProjectName, {
+    String chapter = '01',
     Future<void> Function(Project project)? prepareProject,
   }) async {
+    final String validChapter = _validateChapter(chapter);
     final String lessonName = _validateName(requestedLessonName, 'lesson');
     final String projectName = _validateName(requestedProjectName, 'project');
     await _ensureCustomDirectory();
@@ -61,12 +63,13 @@ class CustomLessonStore {
     try {
       final Project project = Project(
         id: projectId,
-        name: projectName,
+        name: 'A $projectName',
         originLessonId: lessonId,
         createdAt: createdAt,
         kind: ProjectKind.custom,
         directory: Directory(p.join(temporary.path, projectId)),
-        isOriginal: true,
+        isOriginal: false,
+        allocatedSequence: 1,
       );
       await _writeHelloWorldProject(project);
       if (prepareProject != null) {
@@ -78,7 +81,7 @@ class CustomLessonStore {
         name: lessonName,
         createdAt: createdAt,
         lastOpenedAt: null,
-        originalProjectId: projectId,
+        chapter: validChapter,
       );
       await temporary.rename(destination.path);
       final Project published = _withProjectDirectory(
@@ -88,6 +91,7 @@ class CustomLessonStore {
       return CustomLesson(
         id: lessonId,
         name: lessonName,
+        chapter: validChapter,
         createdAt: createdAt,
         lastOpenedAt: null,
         directory: destination,
@@ -105,11 +109,15 @@ class CustomLessonStore {
     }
   }
 
-  Future<CustomLesson> create(String lessonName, String projectName) =>
-      createLesson(lessonName, projectName);
+  Future<CustomLesson> create(
+    String lessonName,
+    String projectName, {
+    String chapter = '01',
+  }) => createLesson(lessonName, projectName, chapter: chapter);
 
   Future<List<CustomLesson>> discoverLessons({
     CustomLessonSort sortBy = CustomLessonSort.name,
+    String? chapter,
   }) async {
     if (!await _customDirectoryExists()) {
       return <CustomLesson>[];
@@ -129,7 +137,10 @@ class CustomLessonStore {
         continue;
       }
       await _rejectLinksRecursively(entity);
-      lessons.add(await _readLesson(entity));
+      final CustomLesson lesson = await _readLesson(entity);
+      if (chapter == null || lesson.chapter == chapter) {
+        lessons.add(lesson);
+      }
     }
 
     if (sortBy == CustomLessonSort.name) {
@@ -149,11 +160,13 @@ class CustomLessonStore {
 
   Future<List<CustomLesson>> discover({
     CustomLessonSort sortBy = CustomLessonSort.name,
-  }) => discoverLessons(sortBy: sortBy);
+    String? chapter,
+  }) => discoverLessons(sortBy: sortBy, chapter: chapter);
 
   Future<List<CustomLesson>> listLessons({
     CustomLessonSort sortBy = CustomLessonSort.name,
-  }) => discoverLessons(sortBy: sortBy);
+    String? chapter,
+  }) => discoverLessons(sortBy: sortBy, chapter: chapter);
 
   Future<List<Project>> discoverProjects(
     CustomLesson lesson, {
@@ -239,11 +252,9 @@ class CustomLessonStore {
       lesson.directory,
       id: lesson.id,
       name: lesson.name,
+      chapter: lesson.chapter,
       createdAt: lesson.createdAt,
       lastOpenedAt: openedAt,
-      originalProjectId: lesson.projects
-          .singleWhere((Project value) => value.isOriginal)
-          .id,
     );
     final Project selected = lesson.projects.singleWhere(
       (Project candidate) => candidate.id == project.id,
@@ -281,12 +292,6 @@ class CustomLessonStore {
         'Refresh the lesson list and try again.',
       ),
     );
-    if (persisted.isOriginal) {
-      throw const PidException(
-        'The Original project cannot be deleted.',
-        'Create and delete named variants instead.',
-      );
-    }
     final Directory directory = await _validatedProjectDirectory(
       persisted,
       lesson,
@@ -401,12 +406,6 @@ class CustomLessonStore {
     final Project project = lesson.projects.singleWhere(
       (Project candidate) => candidate.id == selected.id,
     );
-    if (project.isOriginal) {
-      throw const PidException(
-        'The Original project cannot be renamed.',
-        'Create a named variant to use a different name.',
-      );
-    }
     final String name;
     final String? prefix = project.allocatedPrefix;
     if (prefix == null) {
@@ -425,7 +424,7 @@ class CustomLessonStore {
       (Project candidate) =>
           candidate.id != project.id &&
           ProjectNameRules.equalsIgnoringAsciiCase(
-            candidate.isOriginal ? 'Original' : candidate.name,
+            candidate.name,
             name,
           ),
     )) {
@@ -457,11 +456,20 @@ class CustomLessonStore {
 
     try {
       final Object? decoded = jsonDecode(await manifest.readAsString());
-      if (decoded is! Map<String, Object?> || decoded['schemaVersion'] != 1) {
+      if (decoded is! Map<String, Object?>) {
         throw const FormatException('Invalid custom lesson manifest.');
+      }
+      if (decoded['schemaVersion'] == 1 || !decoded.containsKey('chapter')) {
+        throw const FormatException(
+          'Custom lesson metadata is missing chapter ownership.',
+        );
+      }
+      if (decoded['schemaVersion'] != 2) {
+        throw const FormatException('Unsupported custom lesson manifest.');
       }
       final String id = decoded['id'] as String;
       final String name = decoded['name'] as String;
+      final String chapter = _validateChapter(decoded['chapter'] as String);
       _validateId(id);
       if (p.basename(directory.path) != id) {
         throw const FormatException(
@@ -491,34 +499,6 @@ class CustomLessonStore {
           projects.add(await _readProject(entity, id));
         }
       }
-      if (projects.isEmpty) {
-        throw const FormatException('Custom lesson contains no projects.');
-      }
-      final String? manifestOriginalId =
-          decoded.containsKey('originalProjectId')
-          ? decoded['originalProjectId'] as String?
-          : null;
-      String originalId;
-      if (manifestOriginalId != null) {
-        _validateId(manifestOriginalId);
-        if (!projects.any(
-          (Project project) => project.id == manifestOriginalId,
-        )) {
-          throw const FormatException(
-            'Original project id does not identify a project.',
-          );
-        }
-        originalId = manifestOriginalId;
-      } else if (projects.length == 1) {
-        originalId = projects.single.id;
-      } else {
-        final List<Project> chronological = List<Project>.of(projects)
-          ..sort((Project left, Project right) {
-            final int created = left.createdAt.compareTo(right.createdAt);
-            return created != 0 ? created : left.id.compareTo(right.id);
-          });
-        originalId = chronological.first.id;
-      }
       for (int index = 0; index < projects.length; index++) {
         final Project project = projects[index];
         projects[index] = Project(
@@ -529,7 +509,7 @@ class CustomLessonStore {
           lastOpenedAt: project.lastOpenedAt,
           kind: project.kind,
           directory: project.directory,
-          isOriginal: project.id == originalId,
+          isOriginal: false,
           allocatedSequence: project.allocatedSequence,
         );
       }
@@ -537,6 +517,7 @@ class CustomLessonStore {
       return CustomLesson(
         id: id,
         name: name,
+        chapter: chapter,
         createdAt: createdAt,
         lastOpenedAt: lastOpenedAt,
         directory: directory,
@@ -658,21 +639,36 @@ class CustomLessonStore {
     Directory directory, {
     required String id,
     required String name,
+    required String chapter,
     required DateTime createdAt,
     required DateTime? lastOpenedAt,
-    required String originalProjectId,
   }) async {
     await _writeJson(
       File(p.join(directory.path, lessonManifestFileName)),
       <String, Object?>{
-        'schemaVersion': 1,
+        'schemaVersion': 2,
         'id': id,
         'name': name,
+        'chapter': chapter,
         'createdAt': createdAt.toIso8601String(),
         'lastOpenedAt': lastOpenedAt?.toIso8601String(),
-        'originalProjectId': originalProjectId,
       },
     );
+  }
+
+  String _validateChapter(String chapter) {
+    if (!RegExp(r'^\d{2}$').hasMatch(chapter)) {
+      throw const PidException(
+        'My Learning chapter must be a two-digit chapter from 01 through 99.',
+      );
+    }
+    final int number = int.parse(chapter);
+    if (number < 1 || number > 99) {
+      throw const PidException(
+        'My Learning chapter must be a two-digit chapter from 01 through 99.',
+      );
+    }
+    return chapter;
   }
 
   Future<void> _writeProjectManifestAtomically(

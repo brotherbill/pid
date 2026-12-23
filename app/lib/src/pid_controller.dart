@@ -109,11 +109,14 @@ class PidController extends ChangeNotifier {
   }
 
   List<CustomLesson> get filteredCustomLessons {
+    final List<CustomLesson> chapterLessons = availableCustomLessons
+        .where((CustomLesson lesson) => lesson.chapter == myLearningChapter)
+        .toList();
     final String normalized = customFilter.trim().toLowerCase();
     if (normalized.isEmpty) {
-      return availableCustomLessons;
+      return chapterLessons;
     }
-    return availableCustomLessons
+    return chapterLessons
         .where(
           (CustomLesson lesson) =>
               lesson.name.toLowerCase().contains(normalized),
@@ -295,6 +298,10 @@ class PidController extends ChangeNotifier {
       } else {
         await settings.saveSelectedChapter(canonical);
         pidChapter = canonical;
+      }
+      if (myLearning) {
+        await _reloadCustomLessons();
+        await _reloadSelectedCustomLesson();
       }
       persisted = true;
       chapter = canonical;
@@ -773,6 +780,7 @@ class PidController extends ChangeNotifier {
       final CustomLesson created = await customLessons.createLesson(
         lessonName,
         projectName,
+        chapter: myLearningChapter,
       );
       tab = LessonTab.myLessons;
       await _reloadCustomLessons(preferredLessonId: created.id);
@@ -1065,6 +1073,7 @@ class PidController extends ChangeNotifier {
     final String? previousId = preferredLessonId ?? selectedCustomLesson?.id;
     availableCustomLessons = await customLessons.discoverLessons(
       sortBy: customLessonSort,
+      chapter: myLearningChapter,
     );
     selectedCustomLesson = availableCustomLessons
         .cast<CustomLesson?>()

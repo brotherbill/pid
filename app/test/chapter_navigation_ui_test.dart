@@ -706,7 +706,8 @@ void main() {
       await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
       await tester.pump();
 
-      await enterChapterAndBlur(tester, '9');
+      await tester.runAsync(() => controller.changeChapter('9'));
+      await tester.pump();
       expect(tester.widget<TextField>(chapterField()).controller!.text, '09');
 
       await tester.runAsync(() => controller.changeTab(LessonTab.pidLessons));
@@ -1063,41 +1064,27 @@ void main() {
 
   testWidgets('MY-CHAPTER validates independently without changing '
       'student content', (WidgetTester tester) async {
-    final Project studentProject = Project(
-      id: 'student-project',
-      name: 'Student project',
-      originLessonId: 'student-lesson',
-      createdAt: DateTime.utc(2026),
-      kind: ProjectKind.custom,
-      directory: Directory(p.join(fixture.path, 'student-project')),
-    );
-    final CustomLesson studentLesson = CustomLesson(
-      id: 'student-lesson',
-      name: 'Student lesson',
-      createdAt: DateTime.utc(2026),
-      lastOpenedAt: null,
-      directory: Directory(p.join(fixture.path, 'student-lesson')),
-      projects: <Project>[studentProject],
-    );
-    controller.availableCustomLessons = <CustomLesson>[studentLesson];
-    controller.selectedCustomLesson = studentLesson;
-    controller.availableCustomProjects = <Project>[studentProject];
-    controller.selectedCustomProject = studentProject;
+    final CustomLesson studentLesson = (await tester.runAsync(
+      () => controller.customLessons.createLesson(
+        'Student lesson',
+        'Student project',
+        chapter: '02',
+      ),
+    ))!;
+    final Project studentProject = studentLesson.projects.single;
     final Map<String, String> before = await snapshotRepository(tester);
     await pumpPage(tester);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'My Lessons'));
-    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+    await tester.pump();
 
-    await tester.enterText(chapterField(), '91');
-    await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
-    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.changeChapter('91'));
+    await tester.pump();
     expect(controller.error, isNull);
     expect(controller.chapter, '91');
     expect(tester.widget<TextField>(chapterField()).controller!.text, '91');
 
-    await tester.enterText(chapterField(), '2');
-    await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
-    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.changeChapter('2'));
+    await tester.pump();
     expect(controller.error, isNull);
     expect(controller.chapter, '02');
     expect(
@@ -1106,15 +1093,15 @@ void main() {
     );
     expect((controller.settings as MemorySettingsRepository).chapter, '01');
     expect(tester.widget<TextField>(chapterField()).controller!.text, '02');
-    expect(controller.selectedCustomLesson, same(studentLesson));
-    expect(controller.selectedCustomProject, same(studentProject));
+    expect(controller.selectedCustomLesson?.id, studentLesson.id);
+    expect(controller.selectedCustomProject?.id, studentProject.id);
     expect(find.text('Student lesson'), findsOneWidget);
-    expect(find.text('Student project'), findsOneWidget);
+    expect(find.text(studentProject.name), findsOneWidget);
     expect(find.text('Original'), findsNothing);
     expect(await snapshotRepository(tester), before);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'PiD Lessons'));
-    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.changeTab(LessonTab.pidLessons));
+    await tester.pump();
     expect(tester.widget<TextField>(chapterField()).controller!.text, '01');
     expect(find.text('1 Lesson in Chapter 01'), findsOneWidget);
   });

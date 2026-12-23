@@ -136,6 +136,7 @@ class CustomLesson {
   const CustomLesson({
     required this.id,
     required this.name,
+    required this.chapter,
     required this.createdAt,
     required this.lastOpenedAt,
     required this.directory,
@@ -144,6 +145,7 @@ class CustomLesson {
 
   final String id;
   final String name;
+  final String chapter;
   final DateTime createdAt;
   final DateTime? lastOpenedAt;
   final Directory directory;
