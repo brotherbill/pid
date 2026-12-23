@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,13 +22,69 @@ abstract interface class SettingsRepository {
   Future<void> savePidTheme(PidTheme theme);
 }
 
-class FileSettingsRepository implements SettingsRepository {
+abstract interface class LearningAreaSettingsRepository {
+  Future<String> loadLearningArea();
+  Future<void> saveLearningArea(String area);
+}
+
+class FileSettingsRepository
+    implements SettingsRepository, LearningAreaSettingsRepository {
+  static const String pidLessonsArea = 'pidLessons';
+  static const String myLessonsArea = 'myLessons';
+  static final Map<String, Future<void>> _ordinaryWriteTails =
+      <String, Future<void>>{};
+
   static const String validationMessage =
       'Chapter numbers must be whole numbers from 00 through 90.';
 
-  FileSettingsRepository(this.file);
+  FileSettingsRepository(
+    this.file, {
+    Future<File> Function(File source, String destination)? replaceFile,
+    Future<void> Function(File backup)? deletePublishedBackup,
+    Future<File> Function(File backup, String destination)?
+    publishRecoveredBackup,
+  }) : _replaceFile =
+           replaceFile ??
+           ((File source, String destination) => source.rename(destination)),
+       _deletePublishedBackup =
+           deletePublishedBackup ?? ((File backup) => backup.delete()),
+       _publishRecoveredBackup =
+           publishRecoveredBackup ??
+           ((File backup, String destination) => backup.rename(destination));
 
   final File file;
+  final Future<File> Function(File source, String destination) _replaceFile;
+  final Future<void> Function(File backup) _deletePublishedBackup;
+  final Future<File> Function(File backup, String destination)
+  _publishRecoveredBackup;
+
+  @override
+  Future<String> loadLearningArea() async {
+    final Map<String, Object?> settings = await _readSettings();
+    final Object? value = settings['learningArea'];
+    if (value == null) {
+      return pidLessonsArea;
+    }
+    if (value == pidLessonsArea || value == myLessonsArea) {
+      return value as String;
+    }
+    throw const PidException(
+      'The selected learning area in Settings is invalid.',
+      'Expected "pidLessons" or "myLessons". Preserve Settings for diagnosis.',
+    );
+  }
+
+  @override
+  Future<void> saveLearningArea(String area) {
+    if (area != pidLessonsArea && area != myLessonsArea) {
+      throw const PidException('The learning area is invalid.');
+    }
+    return _updateSettings(
+      'learningArea',
+      area,
+      'PiD could not save the selected learning area.',
+    );
+  }
 
   @override
   Future<String> loadSelectedChapter() async {
@@ -80,7 +137,8 @@ class FileSettingsRepository implements SettingsRepository {
 
   @override
   Future<bool> loadShowOriginalEditingReminder() async {
-    final Object? value = (await _readSettings())['showOriginalEditingReminder'];
+    final Object? value =
+        (await _readSettings())['showOriginalEditingReminder'];
     return value is bool ? value : true;
   }
 
@@ -138,8 +196,9 @@ class FileSettingsRepository implements SettingsRepository {
       return false;
     }
     return factoryFreshDefaults.entries.every(
-      (MapEntry<String, Object?> entry) => decoded[entry.key] == entry.value,
-    ) &&
+          (MapEntry<String, Object?> entry) =>
+              decoded[entry.key] == entry.value,
+        ) &&
         decoded.length == factoryFreshDefaults.length;
   }
 
@@ -164,24 +223,118 @@ class FileSettingsRepository implements SettingsRepository {
   }
 
   Future<Map<String, Object?>> _readSettings() async {
-    if (!await file.exists()) {
-      return <String, Object?>{};
-    }
-    try {
-      final Object? decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?>) {
-        return Map<String, Object?>.from(decoded);
+    final FileSystemEntityType liveType = await _typeOf(file);
+    if (liveType == FileSystemEntityType.file) {
+      try {
+        return await _readValidSettings(file);
+      } on FormatException {
+        return _serializeOrdinaryWrite(_readSettingsWithRecovery);
       }
-      throw const FormatException('Settings root is not an object.');
-    } on FormatException {
-      throw const PidException(
-        'PiD settings could not be read.',
-        'Fix or remove the settings file, then restart PiD.',
-      );
+    }
+    if (liveType == FileSystemEntityType.notFound) {
+      return _serializeOrdinaryWrite(_readSettingsWithRecovery);
+    }
+    throw PidException('PiD Settings path is not a regular file.', file.path);
+  }
+
+  Future<Map<String, Object?>> _readSettingsWithRecovery() async {
+    try {
+      final FileSystemEntityType liveType = await _typeOf(file);
+      if (liveType == FileSystemEntityType.file) {
+        try {
+          return await _readValidSettings(file);
+        } on FormatException {
+          // A valid backup is recovery authority for invalid live data.
+        }
+      } else if (liveType != FileSystemEntityType.notFound) {
+        throw PidException(
+          'PiD Settings path is not a regular file.',
+          file.path,
+        );
+      }
+
+      final File backup = File('${file.path}.bak');
+      final FileSystemEntityType backupType = await _typeOf(backup);
+      if (backupType == FileSystemEntityType.file) {
+        Map<String, Object?> recovered;
+        try {
+          recovered = await _readValidSettings(backup);
+        } on FormatException {
+          throw PidException(
+            'PiD settings could not be recovered.',
+            'The Settings backup is invalid: ${backup.path}',
+          );
+        }
+        if (liveType == FileSystemEntityType.file) {
+          final File corrupt = File('${file.path}.corrupt');
+          if (await _typeOf(corrupt) != FileSystemEntityType.notFound) {
+            throw PidException(
+              'PiD settings recovery is ambiguous.',
+              corrupt.path,
+            );
+          }
+          await file.rename(corrupt.path);
+        }
+        await _publishRecoveredBackup(backup, file.path);
+        return recovered;
+      } else if (backupType != FileSystemEntityType.notFound) {
+        throw PidException(
+          'PiD Settings backup path is not a regular file.',
+          backup.path,
+        );
+      }
+
+      final File temporary = File('${file.path}.tmp');
+      final File corrupt = File('${file.path}.corrupt');
+      final FileSystemEntityType temporaryType = await _typeOf(temporary);
+      final FileSystemEntityType corruptType = await _typeOf(corrupt);
+      if (liveType != FileSystemEntityType.notFound ||
+          temporaryType != FileSystemEntityType.notFound ||
+          corruptType != FileSystemEntityType.notFound) {
+        throw PidException(
+          'PiD settings could not be recovered.',
+          'Preserve the Settings recovery artifacts in ${file.parent.path}.',
+        );
+      }
+      return <String, Object?>{};
+    } on PidException {
+      rethrow;
     } catch (error) {
       throw PidException('PiD settings could not be read.', error.toString());
     }
   }
+
+  Future<Map<String, Object?>> _readValidSettings(File source) async {
+    if (await _typeOf(source) != FileSystemEntityType.file) {
+      throw FileSystemException('Settings file is missing.', source.path);
+    }
+    final Object? decoded = jsonDecode(await source.readAsString());
+    if (decoded is Map<String, Object?>) {
+      return Map<String, Object?>.from(decoded);
+    }
+    throw const FormatException('Settings root is not an object.');
+  }
+
+  Future<T> _serializeOrdinaryWrite<T>(Future<T> Function() action) async {
+    final String key = p.normalize(p.absolute(file.path));
+    final Completer<void> release = Completer<void>();
+    final Future<void> previous =
+        _ordinaryWriteTails[key] ?? Future<void>.value();
+    final Future<void> tail = previous.then((_) => release.future);
+    _ordinaryWriteTails[key] = tail;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release.complete();
+      if (identical(_ordinaryWriteTails[key], tail)) {
+        _ordinaryWriteTails.remove(key);
+      }
+    }
+  }
+
+  Future<FileSystemEntityType> _typeOf(FileSystemEntity entity) =>
+      FileSystemEntity.type(entity.path, followLinks: false);
 
   Future<void> _updateSettings(
     String key,
@@ -189,35 +342,60 @@ class FileSettingsRepository implements SettingsRepository {
     String failureMessage,
   ) async {
     try {
-      final Map<String, Object?> settings = await _readSettings();
-      settings[key] = value;
-      await file.parent.create(recursive: true);
-      final File temporary = File('${file.path}.tmp');
-      final File backup = File('${file.path}.bak');
-      if (await temporary.exists()) {
-        await temporary.delete();
-      }
-      await temporary.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(settings),
-        flush: true,
-      );
-      if (await backup.exists()) {
-        await backup.delete();
-      }
-      if (await file.exists()) {
-        await file.rename(backup.path);
-      }
-      try {
-        await temporary.rename(file.path);
-        if (await backup.exists()) {
-          await backup.delete();
+      await _serializeOrdinaryWrite(() async {
+        final Map<String, Object?> settings = await _readSettingsWithRecovery();
+        settings[key] = value;
+        final String contents = const JsonEncoder.withIndent('  ')
+            .convert(settings);
+        jsonDecode(contents);
+
+        await file.parent.create(recursive: true);
+        final File temporary = File('${file.path}.tmp');
+        final File backup = File('${file.path}.bak');
+        final FileSystemEntityType temporaryType = await _typeOf(temporary);
+        if (temporaryType == FileSystemEntityType.file) {
+          await temporary.delete();
+        } else if (temporaryType != FileSystemEntityType.notFound) {
+          throw PidException(
+            'PiD Settings temporary path is not a regular file.',
+            temporary.path,
+          );
         }
-      } catch (_) {
-        if (!await file.exists() && await backup.exists()) {
-          await backup.rename(file.path);
+        await temporary.writeAsString(contents, flush: true);
+        final Object? prepared = jsonDecode(await temporary.readAsString());
+        if (prepared is! Map<String, Object?>) {
+          throw const FormatException(
+            'Prepared Settings root is not an object.',
+          );
         }
-        rethrow;
-      }
+
+        final FileSystemEntityType liveType = await _typeOf(file);
+        if (liveType == FileSystemEntityType.file) {
+          final FileSystemEntityType backupType = await _typeOf(backup);
+          if (backupType != FileSystemEntityType.notFound &&
+              backupType != FileSystemEntityType.file) {
+            throw PidException(
+              'PiD Settings backup path is not a regular file.',
+              backup.path,
+            );
+          }
+          await file.copy(backup.path);
+          await _readValidSettings(backup);
+        } else if (liveType != FileSystemEntityType.notFound) {
+          throw PidException(
+            'PiD Settings path is not a regular file.',
+            file.path,
+          );
+        }
+        await _replaceFile(temporary, file.path);
+        if (await _typeOf(backup) == FileSystemEntityType.file) {
+          try {
+            await _deletePublishedBackup(backup);
+          } on FileSystemException {
+            // Publication is authoritative; cleanup evidence remains usable.
+          }
+        }
+      });
     } catch (error) {
       if (error is PidException) {
         rethrow;

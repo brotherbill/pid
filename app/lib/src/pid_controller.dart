@@ -218,6 +218,13 @@ class PidController extends ChangeNotifier {
       if (resetCoordinator != null) {
         await resetCoordinator.recoverInterruptedReset();
       }
+      final String persistedTab = settings is LearningAreaSettingsRepository
+          ? await (settings as LearningAreaSettingsRepository)
+                .loadLearningArea()
+          : FileSettingsRepository.pidLessonsArea;
+      tab = persistedTab == FileSettingsRepository.myLessonsArea
+          ? LessonTab.myLessons
+          : LessonTab.pidLessons;
       chapter = await settings.loadSelectedChapter();
       customLessonSort = await settings.loadCustomLessonSort();
       customProjectSort = await settings.loadCustomProjectSort();
@@ -225,6 +232,9 @@ class PidController extends ChangeNotifier {
       showOriginalEditingReminder =
           await settings.loadShowOriginalEditingReminder();
       await _loadChapter();
+      if (tab == LessonTab.myLessons) {
+        await _loadCustomLessons();
+      }
       status = 'Chapter $chapter loaded.';
     } catch (caught) {
       _setFailure(caught);
@@ -247,10 +257,12 @@ class PidController extends ChangeNotifier {
     status = null;
     notifyListeners();
 
+    var persisted = false;
     try {
+      await settings.saveSelectedChapter(canonical);
+      persisted = true;
       chapter = canonical;
       _projectCache.clear();
-      await settings.saveSelectedChapter(chapter);
       await _loadChapter();
     } catch (caught) {
       _setFailure(caught);
@@ -258,7 +270,7 @@ class PidController extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
-    return true;
+    return persisted;
   }
 
   void changeFilter(String value) {
@@ -280,24 +292,29 @@ class PidController extends ChangeNotifier {
     if (tab == value) {
       return;
     }
-    tab = value;
-    activityDiagnosticVisible = false;
     error = null;
     status = null;
+    busy = true;
     notifyListeners();
-    if (value == LessonTab.myLessons &&
-        !_customLessonsLoaded &&
-        availableCustomLessons.isEmpty) {
-      busy = true;
-      notifyListeners();
-      try {
-        await _loadCustomLessons();
-      } catch (caught) {
-        _setFailure(caught);
-      } finally {
-        busy = false;
-        notifyListeners();
+    try {
+      final String persisted = value == LessonTab.pidLessons
+          ? FileSettingsRepository.pidLessonsArea
+          : FileSettingsRepository.myLessonsArea;
+      if (settings case final LearningAreaSettingsRepository learningSettings) {
+        await learningSettings.saveLearningArea(persisted);
       }
+      tab = value;
+      activityDiagnosticVisible = false;
+      if (value == LessonTab.myLessons &&
+          !_customLessonsLoaded &&
+          availableCustomLessons.isEmpty) {
+        await _loadCustomLessons();
+      }
+    } catch (caught) {
+      _setFailure(caught);
+    } finally {
+      busy = false;
+      notifyListeners();
     }
   }
 
@@ -746,12 +763,12 @@ class PidController extends ChangeNotifier {
   }
 
   Future<void> changeCustomLessonSort(CustomLessonSort value) async {
-    customLessonSort = value;
     busy = true;
     error = null;
     notifyListeners();
     try {
       await settings.saveCustomLessonSort(value);
+      customLessonSort = value;
       await _reloadCustomLessons(preferredLessonId: selectedCustomLesson?.id);
     } catch (caught) {
       _setFailure(caught);
@@ -762,12 +779,12 @@ class PidController extends ChangeNotifier {
   }
 
   Future<void> changeCustomProjectSort(CustomLessonSort value) async {
-    customProjectSort = value;
     busy = true;
     error = null;
     notifyListeners();
     try {
       await settings.saveCustomProjectSort(value);
+      customProjectSort = value;
       await _reloadSelectedCustomLesson(
         preferredProjectId: selectedCustomProject?.id,
       );

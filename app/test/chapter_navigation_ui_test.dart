@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:pid/src/core/pid_exception.dart';
 
 import 'package:pid/src/lesson_repository.dart';
 import 'package:pid/src/custom_lesson_store.dart';
@@ -17,15 +18,35 @@ import 'package:pid/src/vscode_integration.dart';
 
 import 'support/repository_fixture.dart';
 
-class MemorySettingsRepository implements SettingsRepository {
+class MemorySettingsRepository
+    implements SettingsRepository, LearningAreaSettingsRepository {
   String chapter = '01';
+  String learningArea = FileSettingsRepository.pidLessonsArea;
+  bool failChapterSave = false;
+  bool failLessonSortSave = false;
+  bool failProjectSortSave = false;
+  bool failTabSave = false;
 
   @override
   Future<String> loadSelectedChapter() async => chapter;
 
   @override
   Future<void> saveSelectedChapter(String chapter) async {
+    if (failChapterSave) {
+      throw const PidException('Selected chapter save failed.');
+    }
     this.chapter = chapter;
+  }
+
+  @override
+  Future<String> loadLearningArea() async => learningArea;
+
+  @override
+  Future<void> saveLearningArea(String area) async {
+    if (failTabSave) {
+      throw const PidException('Learning area save failed.');
+    }
+    learningArea = area;
   }
 
   @override
@@ -33,14 +54,22 @@ class MemorySettingsRepository implements SettingsRepository {
       CustomLessonSort.name;
 
   @override
-  Future<void> saveCustomLessonSort(CustomLessonSort sort) async {}
+  Future<void> saveCustomLessonSort(CustomLessonSort sort) async {
+    if (failLessonSortSave) {
+      throw const PidException('Lesson sort save failed.');
+    }
+  }
 
   @override
   Future<CustomLessonSort> loadCustomProjectSort() async =>
       CustomLessonSort.name;
 
   @override
-  Future<void> saveCustomProjectSort(CustomLessonSort sort) async {}
+  Future<void> saveCustomProjectSort(CustomLessonSort sort) async {
+    if (failProjectSortSave) {
+      throw const PidException('Project sort save failed.');
+    }
+  }
 
   @override
   Future<bool> loadShowOriginalEditingReminder() async => true;
@@ -56,10 +85,10 @@ class MemorySettingsRepository implements SettingsRepository {
 }
 
 class ChapterNavigationController extends PidController {
-  ChapterNavigationController(this.fixture)
+  ChapterNavigationController(this.fixture, {SettingsRepository? settings})
     : super(
         lessons: LessonRepository(fixture.path),
-        settings: MemorySettingsRepository(),
+        settings: settings ?? MemorySettingsRepository(),
         projects: ProjectStore(fixture.path),
         customLessons: CustomLessonStore(fixture.path),
         vsCode: VsCodeIntegration(),
@@ -70,6 +99,8 @@ class ChapterNavigationController extends PidController {
 
   @override
   Future<void> initialize() async {}
+
+  Future<void> initializeForTest() => super.initialize();
 
   @override
   Future<void> selectLesson(Lesson lesson) async {
@@ -529,6 +560,168 @@ void main() {
       expect((controller.settings as MemorySettingsRepository).chapter, '08');
     },
   );
+
+  test('failed Chapter persistence preserves controller selection', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    settings.failChapterSave = true;
+
+    expect(await controller.changeChapter('2'), isFalse);
+    expect(controller.chapter, '01');
+    expect(controller.availableLessons, hasLength(1));
+    expect(settings.chapter, '01');
+    expect(controller.chapterLoadCount, 0);
+    expect(controller.error, contains('Selected chapter save failed'));
+  });
+
+  test('failed sort persistence preserves controller sort selection', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    settings
+      ..failLessonSortSave = true
+      ..failProjectSortSave = true;
+
+    await controller.changeCustomLessonSort(CustomLessonSort.mostRecent);
+    expect(controller.customLessonSort, CustomLessonSort.name);
+    expect(controller.error, contains('Lesson sort save failed'));
+
+    await controller.changeCustomProjectSort(CustomLessonSort.mostRecent);
+    expect(controller.customProjectSort, CustomLessonSort.name);
+    expect(controller.error, contains('Project sort save failed'));
+  });
+
+  test('learning area persists and keeps chapter independent', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+
+    await controller.changeTab(LessonTab.myLessons);
+    expect(controller.tab, LessonTab.myLessons);
+    expect(settings.learningArea, FileSettingsRepository.myLessonsArea);
+    expect(controller.chapter, '01');
+    expect(controller.selectedLesson?.id, 'c01_p001_a_hello_world');
+
+    final ChapterNavigationController restarted = ChapterNavigationController(
+      fixture,
+      settings: settings,
+    );
+    addTearDown(restarted.dispose);
+    restarted.tab =
+        await settings.loadLearningArea() ==
+            FileSettingsRepository.myLessonsArea
+        ? LessonTab.myLessons
+        : LessonTab.pidLessons;
+    expect(restarted.tab, LessonTab.myLessons);
+    expect(restarted.chapter, '01');
+
+    await controller.changeTab(LessonTab.pidLessons);
+    expect(controller.tab, LessonTab.pidLessons);
+    expect(settings.learningArea, FileSettingsRepository.pidLessonsArea);
+    expect(controller.chapter, '01');
+  });
+
+  testWidgets('restored learning area is visibly selected and displayed', (
+    WidgetTester tester,
+  ) async {
+    final CustomLesson customLesson = (await tester.runAsync(
+      () => controller.customLessons.createLesson(
+        'My existing lesson',
+        'Program',
+      ),
+    ))!;
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    settings.learningArea = FileSettingsRepository.myLessonsArea;
+    final ChapterNavigationController restored = ChapterNavigationController(
+      fixture,
+      settings: settings,
+    );
+    addTearDown(restored.dispose);
+    await tester.runAsync(restored.initializeForTest);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: restored, startupError: null)),
+    );
+    await tester.pumpAndSettle();
+
+    final OutlinedButton selected = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'My Lessons'),
+    );
+    final OutlinedButton unselected = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'PiD Lessons'),
+    );
+    expect(
+      selected.style?.backgroundColor?.resolve(<WidgetState>{}),
+      isNot(unselected.style?.backgroundColor?.resolve(<WidgetState>{})),
+    );
+    expect(find.text(customLesson.name), findsOneWidget);
+    expect(
+      restored.selectedCustomProject?.id,
+      customLesson.firstProject!.id,
+    );
+    expect(find.text('1 Lesson in Chapter 01'), findsNothing);
+  });
+
+  test('invalid stored learning area reports an initialization error', () async {
+    final File settingsFile = File(p.join(fixture.path, 'settings.json'));
+    const String invalid =
+        '{"selectedChapter":"02","learningArea":"invalid","unrelated":"keep"}';
+    await settingsFile.writeAsString(invalid);
+    final ChapterNavigationController invalidController =
+        ChapterNavigationController(
+          fixture,
+          settings: FileSettingsRepository(settingsFile),
+        );
+    addTearDown(invalidController.dispose);
+
+    await invalidController.initializeForTest();
+
+    expect(
+      invalidController.error,
+      contains('learning area in Settings is invalid'),
+    );
+    expect(await settingsFile.readAsString(), invalid);
+    expect(invalidController.chapter, '01');
+  });
+
+  test('failed learning-area persistence preserves prior selection', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    settings.failTabSave = true;
+
+    await controller.changeTab(LessonTab.myLessons);
+
+    expect(controller.tab, LessonTab.pidLessons);
+    expect(settings.learningArea, FileSettingsRepository.pidLessonsArea);
+    expect(controller.error, contains('Learning area save failed'));
+  });
+
+  test('committed Chapter save survives post-commit cleanup failure', () async {
+    final File settingsFile = File(p.join(fixture.path, 'settings.json'));
+    await settingsFile.writeAsString(
+      '{"selectedChapter":"01","unrelated":"keep"}',
+    );
+    final FileSettingsRepository settings = FileSettingsRepository(
+      settingsFile,
+      deletePublishedBackup: (File backup) =>
+          throw const FileSystemException('Injected cleanup failure'),
+    );
+    final ChapterNavigationController committed = ChapterNavigationController(
+      fixture,
+      settings: settings,
+    )..busy = false;
+    addTearDown(committed.dispose);
+
+    expect(await committed.changeChapter('02'), isTrue);
+    expect(committed.chapter, '02');
+    expect(committed.chapterLoadCount, 1);
+    expect(await settings.loadSelectedChapter(), '02');
+    expect(
+      await settingsFile.readAsString(),
+      contains('"selectedChapter": "02"'),
+    );
+    expect(await File('${settingsFile.path}.bak').exists(), isTrue);
+  });
 
   testWidgets('invalid Chapter input is rejected before blur', (
     WidgetTester tester,
