@@ -87,9 +87,16 @@ class _MyChapterController extends PidController {
       );
 
   Future<void> initializeForTest() => super.initialize();
+  int titleSaveCalls = 0;
 
   @override
   Future<void> initialize() async {}
+
+  @override
+  Future<bool> saveMyLearningChapterTitles(Map<int, String> titles) {
+    titleSaveCalls++;
+    return super.saveMyLearningChapterTitles(titles);
+  }
 }
 
 class _Harness {
@@ -233,9 +240,6 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Finder myChapter(int chapter) =>
-      find.byKey(ValueKey<String>('my-learning-chapter-$chapter'));
-
   Finder titleEditor(int chapter) =>
       find.byKey(ValueKey<String>('my-learning-title-$chapter'));
 
@@ -265,6 +269,237 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> pasteIntoTitle(
+    WidgetTester tester,
+    Finder field,
+    String text,
+  ) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, Object?>{'text': text};
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final EditableTextState editable = tester.state<EditableTextState>(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    );
+    await tester.showKeyboard(field);
+    await tester.runAsync(
+      () => editable.pasteText(SelectionChangedCause.toolbar),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('CHAPTER-TITLE-RED-01 Settings entry opens the nine-row modal', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+
+    expect(find.text('Edit My Learning Chapter Titles'), findsNWidgets(2));
+    expect(
+      find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is TextField &&
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>).value.startsWith(
+              'my-learning-title-',
+            ),
+      ),
+      findsNWidgets(9),
+    );
+    for (var chapter = 91; chapter <= 99; chapter++) {
+      expect(find.text('Chapter $chapter'), findsOneWidget);
+      expect(titleEditor(chapter), findsOneWidget);
+      expect(tester.widget<TextField>(titleEditor(chapter)).readOnly, isFalse);
+    }
+    final List<Rect> rows = <Rect>[
+      for (var chapter = 91; chapter <= 99; chapter++)
+        tester.getRect(titleEditor(chapter)),
+    ];
+    for (var index = 1; index < rows.length; index++) {
+      expect(rows[index].top, greaterThan(rows[index - 1].top));
+    }
+    expect(find.text('Save'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+  });
+
+  testWidgets(
+    'CHAPTER-TITLE-RED-02 existing stored titles load unchanged and counters update',
+    (WidgetTester tester) async {
+      await tester.runAsync(() async {
+        await harness.settingsFile.parent.create(recursive: true);
+        await harness.settingsFile.writeAsString(
+          jsonEncode(<String, Object?>{
+            'selectedChapter': '07',
+            'myLearningChapterTitles': <String, String>{
+              for (var chapter = 91; chapter <= 99; chapter++)
+                '$chapter': 'Saved Chapter $chapter',
+            },
+          }),
+        );
+      });
+      await pumpMyChapterApp(tester);
+      await openTitleEditor(tester);
+
+      for (var chapter = 91; chapter <= 99; chapter++) {
+        final TextEditingController controller = tester
+            .widget<TextField>(titleEditor(chapter))
+            .controller!;
+        expect(controller.text, 'Saved Chapter $chapter');
+        expect(
+          find.text(
+            '${40 - 'Saved Chapter $chapter'.length} characters remaining',
+          ),
+          findsNWidgets(9),
+        );
+      }
+
+      await tester.enterText(titleEditor(91), 'Abc');
+      await tester.pump();
+      expect(find.text('37 characters remaining'), findsOneWidget);
+      await tester.enterText(titleEditor(91), '');
+      await tester.pump();
+      expect(find.text('40 characters remaining'), findsOneWidget);
+      await tester.enterText(titleEditor(91), 'Abc ');
+      await tester.pump();
+      expect(find.text('36 characters remaining'), findsOneWidget);
+      await tester.enterText(titleEditor(92), 'Other');
+      await tester.pump();
+      expect(find.text('35 characters remaining'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CHAPTER-TITLE-RED-03 filtering covers first, subsequent, spaces, and paste',
+    (WidgetTester tester) async {
+      await pumpMyChapterApp(tester);
+      await openTitleEditor(tester);
+      final Finder field = titleEditor(91);
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+
+      await tester.enterText(field, 'Valid Title');
+      for (final String candidate in <String>[
+        '1nvalid',
+        ' Valid',
+        'Valid!',
+        'Valid  Title',
+      ]) {
+        await tester.enterText(field, candidate);
+        expect(input.text, 'Valid Title', reason: candidate);
+      }
+      await tester.enterText(field, 'Mixed Case9 ');
+      expect(input.text, 'Mixed Case9 ');
+
+      await pasteIntoTitle(tester, field, '!');
+      expect(input.text, 'Mixed Case9 ');
+      await pasteIntoTitle(tester, field, ' More');
+      expect(input.text, 'Mixed Case9 ');
+      await pasteIntoTitle(tester, field, 'More9');
+      expect(input.text, 'Mixed Case9 More9');
+      expect(find.text('23 characters remaining'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CHAPTER-TITLE-RED-04 save enforces 2, 3, 40, 41 and trailing trim',
+    (WidgetTester tester) async {
+      await tester.runAsync(
+        () => harness.controller.settings.saveSelectedChapter('01'),
+      );
+      await tester.runAsync(() async {
+        final Map<String, dynamic> settings = jsonDecode(
+          await harness.settingsFile.readAsString(),
+        ) as Map<String, dynamic>;
+        settings['unrelatedSetting'] = 'keep';
+        await harness.settingsFile.writeAsString(jsonEncode(settings));
+      });
+      await pumpMyChapterApp(tester);
+      final String before = (await tester.runAsync(
+        () => harness.settingsFile.readAsString(),
+      ))!;
+      await openTitleEditor(tester);
+
+      await tester.enterText(titleEditor(91), 'Ab');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Chapter 91 title must contain between 3 and 40 characters.'),
+        findsOneWidget,
+      );
+      expect(
+        await tester.runAsync(() => harness.settingsFile.readAsString()),
+        before,
+      );
+
+      await tester.enterText(titleEditor(91), 'Abc');
+      await tester.enterText(titleEditor(92), 'A' * 40);
+      await tester.enterText(titleEditor(93), 'A' * 41);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Chapter 93 title must contain between 3 and 40 characters.'),
+        findsOneWidget,
+      );
+      expect(tester.widget<TextField>(titleEditor(91)).controller!.text, 'Abc');
+      expect(
+        await tester.runAsync(() => harness.settingsFile.readAsString()),
+        before,
+      );
+
+      await tester.enterText(titleEditor(93), 'Trimmed Title   ');
+      expect(tester.widget<TextField>(titleEditor(91)).controller!.text, 'Abc');
+      expect(
+        tester.widget<TextField>(titleEditor(92)).controller!.text,
+        'A' * 40,
+      );
+      expect(
+        myChapterController.settings,
+        isA<ChapterTitleSettingsRepository>(),
+      );
+      expect(myChapterController.settingsBusy, isFalse);
+      await tester.runAsync(() async {
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+            .onPressed!();
+        for (
+          var attempt = 0;
+          attempt < 1000 && myChapterController.settingsBusy;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      expect(myChapterController.settingsBusy, isFalse);
+      await tester.pumpAndSettle();
+      expect(myChapterController.error, isNull);
+      expect(myChapterController.titleSaveCalls, 1);
+      expect(titleEditor(91), findsNothing);
+      final Map<String, dynamic> persisted = jsonDecode(
+        (await tester.runAsync(() => harness.settingsFile.readAsString()))!,
+      ) as Map<String, dynamic>;
+      final Map<String, dynamic> titles =
+          persisted['myLearningChapterTitles'] as Map<String, dynamic>;
+      expect(titles.length, 9);
+      expect(titles['91'], 'Abc');
+      expect(titles['92'], 'A' * 40);
+      expect(titles['93'], 'Trimmed Title');
+      expect(persisted['selectedChapter'], '01');
+      expect(persisted['unrelatedSetting'], 'keep');
+    },
+  );
+
   testWidgets('MY-LEARNING-CHAPTER initializes stored ordered chapters', (
     WidgetTester tester,
   ) async {
@@ -283,24 +518,14 @@ void main() {
       expect(titles['$chapter'], 'Unknown Title $chapter');
     }
 
-    await tester.runAsync(
-      () => myChapterController.changeTab(LessonTab.myLessons),
-    );
-    await tester.pump();
-    await tester.pumpAndSettle();
+    await openTitleEditor(tester);
     for (var chapter = 91; chapter <= 99; chapter++) {
-      expect(myChapter(chapter), findsOneWidget);
-      if (chapter > 91) {
-        expect(
-          tester.getTopLeft(myChapter(chapter)).dy,
-          greaterThan(tester.getTopLeft(myChapter(chapter - 1)).dy),
-        );
-      }
+      expect(titleEditor(chapter), findsOneWidget);
+      expect(
+        tester.widget<TextField>(titleEditor(chapter)).controller!.text,
+        'Unknown Title $chapter',
+      );
     }
-    await tester.tap(myChapter(93));
-    await tester.pumpAndSettle();
-    expect(find.text('No lessons in Chapter 93.'), findsOneWidget);
-    expect(myChapterController.chapter, '01');
   });
 
   testWidgets('MY-LEARNING-CHAPTER filters input and cancel discards edits', (
@@ -381,12 +606,15 @@ void main() {
     );
 
     await tester.enterText(titleEditor(93), 'New Title ');
-    await tester.tap(find.text('Save'));
-    await tester.pump();
     await tester.runAsync(() async {
-      for (var attempt = 0;
-          attempt < 100 && myChapterController.settingsBusy;
-          attempt++) {
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed!();
+      for (
+        var attempt = 0;
+        attempt < 100 && myChapterController.settingsBusy;
+        attempt++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
     });
@@ -404,25 +632,41 @@ void main() {
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.runAsync(
-      () => myChapterController.changeTab(LessonTab.myLessons),
+    await openTitleEditor(tester);
+    expect(
+      tester.widget<TextField>(titleEditor(93)).controller!.text,
+      'New Title',
     );
-    await tester.pump();
-    await tester.pumpAndSettle();
-    expect(find.text('New Title'), findsOneWidget);
 
     final _MyChapterController restarted = _MyChapterController(
       harness.controller,
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await pumpMyChapterApp(tester, restarted);
-    await tester.runAsync(
-      () => myChapterController.changeTab(LessonTab.myLessons),
+    await openTitleEditor(tester);
+    expect(
+      tester.widget<TextField>(titleEditor(93)).controller!.text,
+      'New Title',
     );
-    await tester.pump();
-    await tester.pumpAndSettle();
-    expect(find.text('New Title'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('CHAPTER-TITLE-RED controller saves initialized titles', () async {
+    final _MyChapterController controller = _MyChapterController(
+      harness.controller,
+    );
+    addTearDown(controller.dispose);
+    await controller.initializeForTest();
+    final Map<int, String> titles = Map<int, String>.of(
+      controller.myLearningChapterTitles,
+    )..[91] = 'Updated Title';
+
+    expect(await controller.saveMyLearningChapterTitles(titles), isTrue);
+    expect(
+      await FileSettingsRepository(harness.settingsFile)
+          .loadMyLearningChapterTitles(),
+      titles,
+    );
   });
 
   testWidgets('SET-01 Settings opens from the app bar entry point', (

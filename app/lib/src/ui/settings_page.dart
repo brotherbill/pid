@@ -155,6 +155,13 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           const SizedBox(height: 20),
                         ],
+                        OutlinedButton(
+                          onPressed: controller.settingsBusy
+                              ? null
+                              : () => _editMyLearningChapterTitles(context),
+                          child: const Text('Edit My Learning Chapter Titles'),
+                        ),
+                        const SizedBox(height: 24),
                         _SettingsSection(
                           title: 'Appearance',
                           subtitle:
@@ -282,6 +289,15 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _editMyLearningChapterTitles(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (BuildContext context) =>
+          _MyLearningChapterTitlesDialog(controller: controller),
+    );
+  }
+
   Future<void> _confirmFactoryFreshReset(BuildContext context) async {
     final NavigatorState navigator = Navigator.of(context);
     final bool confirmed = await showDialog<bool>(
@@ -304,6 +320,157 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (BuildContext context) =>
           const _FactoryFreshResetSuccessDialog(),
     );
+  }
+}
+
+class _MyLearningChapterTitlesDialog extends StatefulWidget {
+  const _MyLearningChapterTitlesDialog({required this.controller});
+
+  final PidController controller;
+
+  @override
+  State<_MyLearningChapterTitlesDialog> createState() =>
+      _MyLearningChapterTitlesDialogState();
+}
+
+class _MyLearningChapterTitlesDialogState
+    extends State<_MyLearningChapterTitlesDialog> {
+  late final Map<int, TextEditingController> _controllers =
+      <int, TextEditingController>{
+        for (var chapter = 91; chapter <= 99; chapter++)
+          chapter: TextEditingController(
+            text:
+                widget.controller.myLearningChapterTitles[chapter] ??
+                'Unknown Title $chapter',
+          ),
+      };
+  String? _error;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    for (final TextEditingController controller in _controllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final Map<int, String> trimmed = <int, String>{
+      for (final entry in _controllers.entries)
+        entry.key: entry.value.text.trimRight(),
+    };
+    for (var chapter = 91; chapter <= 99; chapter++) {
+      final String title = trimmed[chapter]!;
+      if (!FileSettingsRepository.isValidMyLearningChapterTitle(title)) {
+        setState(() {
+          _error =
+              'Chapter $chapter title must contain between 3 and 40 characters.';
+        });
+        return;
+      }
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final bool saved = await widget.controller.saveMyLearningChapterTitles(
+      trimmed,
+    );
+    if (!mounted) {
+      return;
+    }
+    if (saved) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error =
+          widget.controller.error ?? 'My Learning titles could not be saved.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit My Learning Chapter Titles'),
+      content: SizedBox(
+        width: 720,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (var chapter = 91; chapter <= 99; chapter++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(width: 88, child: Text('Chapter $chapter')),
+                    Expanded(
+                      child: TextField(
+                        key: ValueKey<String>('my-learning-title-$chapter'),
+                        controller: _controllers[chapter],
+                        enabled: !_saving,
+                        inputFormatters: const <TextInputFormatter>[
+                          _MyLearningTitleFormatter(),
+                        ],
+                        onChanged: (_) => setState(() {}),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 160,
+                      child: Text(
+                        '${(40 - _controllers[chapter]!.text.length).clamp(0, 40)} characters remaining',
+                        textAlign: TextAlign.right,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (_error != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: SelectableText(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _MyLearningTitleFormatter extends TextInputFormatter {
+  const _MyLearningTitleFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (newValue.text.isEmpty ||
+        RegExp(r'^[A-Za-z](?:[A-Za-z0-9]| (?=[A-Za-z0-9])| +$)*$')
+            .hasMatch(newValue.text)) {
+      return newValue;
+    }
+    return oldValue;
   }
 }
 

@@ -27,10 +27,19 @@ abstract interface class LearningAreaSettingsRepository {
   Future<void> saveLearningArea(String area);
 }
 
+abstract interface class ChapterTitleSettingsRepository {
+  Future<Map<int, String>> loadMyLearningChapterTitles();
+  Future<void> saveMyLearningChapterTitles(Map<int, String> titles);
+}
+
 class FileSettingsRepository
-    implements SettingsRepository, LearningAreaSettingsRepository {
+    implements
+        SettingsRepository,
+        LearningAreaSettingsRepository,
+        ChapterTitleSettingsRepository {
   static const String pidLessonsArea = 'pidLessons';
   static const String myLessonsArea = 'myLessons';
+  static const String myLearningChapterTitlesKey = 'myLearningChapterTitles';
   static final Map<String, Future<void>> _ordinaryWriteTails =
       <String, Future<void>>{};
 
@@ -58,6 +67,16 @@ class FileSettingsRepository
   final Future<File> Function(File backup, String destination)
   _publishRecoveredBackup;
 
+  static Map<int, String> defaultMyLearningChapterTitles() => <int, String>{
+    for (var chapter = 91; chapter <= 99; chapter++)
+      chapter: 'Unknown Title $chapter',
+  };
+
+  static bool isValidMyLearningChapterTitle(String title) =>
+      title.length >= 3 &&
+      title.length <= 40 &&
+      RegExp(r'^[A-Za-z](?:[A-Za-z0-9]| (?=[A-Za-z0-9]))*$').hasMatch(title);
+
   @override
   Future<String> loadLearningArea() async {
     final Map<String, Object?> settings = await _readSettings();
@@ -84,6 +103,69 @@ class FileSettingsRepository
       area,
       'PiD could not save the selected learning area.',
     );
+  }
+
+  @override
+  Future<Map<int, String>> loadMyLearningChapterTitles() async {
+    final Map<String, Object?> settings = await _readSettings();
+    final Object? stored = settings[myLearningChapterTitlesKey];
+    final Map<int, String> defaults = defaultMyLearningChapterTitles();
+    if (stored == null) {
+      await _updateSettings(myLearningChapterTitlesKey, <String, String>{
+        for (final entry in defaults.entries) '${entry.key}': entry.value,
+      }, 'PiD could not initialize My Learning chapter titles.');
+      return defaults;
+    }
+    if (stored is! Map<String, Object?>) {
+      throw const PidException(
+        'My Learning chapter titles in Settings are invalid.',
+      );
+    }
+    final Map<String, Object?> values = stored;
+    final Map<int, String> titles = <int, String>{};
+    var initializedMissing = false;
+    for (var chapter = 91; chapter <= 99; chapter++) {
+      final Object? value = values['$chapter'];
+      if (value == null) {
+        titles[chapter] = defaults[chapter]!;
+        initializedMissing = true;
+      } else if (value is String) {
+        titles[chapter] = value;
+      } else {
+        throw PidException(
+          'My Learning Chapter $chapter title in Settings is invalid.',
+        );
+      }
+    }
+    if (initializedMissing) {
+      await _updateSettings(myLearningChapterTitlesKey, <String, String>{
+        for (var chapter = 91; chapter <= 99; chapter++)
+          '$chapter': titles[chapter]!,
+      }, 'PiD could not initialize missing My Learning chapter titles.');
+    }
+    return titles;
+  }
+
+  @override
+  Future<void> saveMyLearningChapterTitles(Map<int, String> titles) async {
+    if (titles.keys.length != 9 ||
+        !titles.keys.every((int chapter) => chapter >= 91 && chapter <= 99)) {
+      throw const PidException(
+        'All nine My Learning chapter titles are required.',
+      );
+    }
+    for (var chapter = 91; chapter <= 99; chapter++) {
+      final String? title = titles[chapter];
+      if (title == null || !isValidMyLearningChapterTitle(title)) {
+        throw PidException(
+          'Chapter $chapter title must contain between 3 and 40 characters.',
+        );
+      }
+    }
+    await _updateSettings(myLearningChapterTitlesKey, <String, String>{
+      for (var chapter = 91; chapter <= 99; chapter++)
+        '$chapter': titles[chapter]!,
+    }, 'PiD could not save My Learning chapter titles.');
   }
 
   @override

@@ -88,6 +88,19 @@ void main() {
     expect(await live.readAsString(), invalid);
   });
 
+  test('TITLE-STORE saves all chapter titles in one completed update', () async {
+    await live.writeAsString(previous);
+    final Map<int, String> titles = <int, String>{
+      for (var chapter = 91; chapter <= 99; chapter++)
+        chapter: 'Saved Chapter $chapter',
+    };
+
+    expect(await settings.loadMyLearningChapterTitles(), hasLength(9));
+    await settings.saveMyLearningChapterTitles(titles);
+
+    expect(await settings.loadMyLearningChapterTitles(), titles);
+  });
+
   test('RECOVERY-01b valid reads create no Settings artifacts', () async {
     await live.writeAsString(previous);
 

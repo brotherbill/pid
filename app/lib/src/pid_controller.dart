@@ -50,6 +50,7 @@ class PidController extends ChangeNotifier {
   LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
   String chapterTitle = '';
+  Map<int, String> myLearningChapterTitles = <int, String>{};
   String filter = '';
   String projectFilter = '';
   String customFilter = '';
@@ -231,6 +232,13 @@ class PidController extends ChangeNotifier {
       pidTheme = await settings.loadPidTheme();
       showOriginalEditingReminder =
           await settings.loadShowOriginalEditingReminder();
+      if (settings case final ChapterTitleSettingsRepository titleSettings) {
+        myLearningChapterTitles = await titleSettings
+            .loadMyLearningChapterTitles();
+      } else {
+        myLearningChapterTitles =
+            FileSettingsRepository.defaultMyLearningChapterTitles();
+      }
       await _loadChapter();
       if (tab == LessonTab.myLessons) {
         await _loadCustomLessons();
@@ -792,6 +800,27 @@ class PidController extends ChangeNotifier {
       _setFailure(caught);
     } finally {
       busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> saveMyLearningChapterTitles(Map<int, String> titles) async {
+    if (settings is! ChapterTitleSettingsRepository || settingsBusy) {
+      return false;
+    }
+    settingsBusy = true;
+    notifyListeners();
+    try {
+      await (settings as ChapterTitleSettingsRepository)
+          .saveMyLearningChapterTitles(titles);
+      myLearningChapterTitles = Map<int, String>.of(titles);
+      error = null;
+      return true;
+    } catch (caught) {
+      _setFailure(caught);
+      return false;
+    } finally {
+      settingsBusy = false;
       notifyListeners();
     }
   }
