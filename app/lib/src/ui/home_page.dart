@@ -497,17 +497,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         : () => _changeChapter(_chapterController.text),
                     child: const Text('Refresh Chapter'),
                   ),
-                  if (controller.chapterTitle.isNotEmpty) ...<Widget>[
-                    const SizedBox(width: 16),
-                    Flexible(
-                      child: Text(
-                        controller.chapterTitle,
-                        key: const Key('chapter-title'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                ],
+                if (controller.chapterTitle.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 16),
+                  Flexible(
+                    child: Text(
+                      controller.chapterTitle,
+                      key: const Key('chapter-title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  ],
+                  ),
                 ],
               ],
             ),

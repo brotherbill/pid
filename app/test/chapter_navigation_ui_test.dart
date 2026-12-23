@@ -22,10 +22,13 @@ class MemorySettingsRepository
     implements
         SettingsRepository,
         LearningAreaSettingsRepository,
-        MyLearningChapterSettingsRepository {
+        MyLearningChapterSettingsRepository,
+        ChapterTitleSettingsRepository {
   String chapter = '01';
   String myLearningChapter = '01';
   String learningArea = FileSettingsRepository.pidLessonsArea;
+  Map<int, String> myLearningChapterTitles =
+      FileSettingsRepository.defaultMyLearningChapterTitles();
   bool failChapterSave = false;
   bool failLessonSortSave = false;
   bool failProjectSortSave = false;
@@ -62,6 +65,15 @@ class MemorySettingsRepository
       throw const PidException('Selected chapter save failed.');
     }
     myLearningChapter = chapter;
+  }
+
+  @override
+  Future<Map<int, String>> loadMyLearningChapterTitles() async =>
+      Map<int, String>.of(myLearningChapterTitles);
+
+  @override
+  Future<void> saveMyLearningChapterTitles(Map<int, String> titles) async {
+    myLearningChapterTitles = Map<int, String>.of(titles);
   }
 
   @override
@@ -148,6 +160,8 @@ void main() {
     await fixture.addLesson('c02_p005_a_writeln');
     controller = ChapterNavigationController(fixture);
     controller.busy = false;
+    controller.myLearningChapterTitles =
+        FileSettingsRepository.defaultMyLearningChapterTitles();
     controller.availableLessons = controller.lessons.discoverLessons('01');
     controller.selectedLesson = controller.availableLessons.single;
   });
@@ -164,6 +178,14 @@ void main() {
       controller.chapter,
     );
     tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(home: HomePage(controller: controller, startupError: null)),
+    );
+  }
+
+  Future<void> pumpController(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(
       MaterialApp(home: HomePage(controller: controller, startupError: null)),
@@ -1098,6 +1120,181 @@ void main() {
   });
 
   group('CHAPTER TITLE RED', () {
+    testWidgets('MY-TITLE-01 Chapter 01 uses authoritative PiD title', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('PiD Chapter One\n'));
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('01'));
+      await pumpController(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD Chapter One');
+    });
+
+    testWidgets('MY-TITLE-02 Chapter 09 uses authoritative PiD title', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '09', utf8.encode('PiD Chapter Nine\n'));
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('09'));
+      await pumpController(tester);
+
+      expect(tester.widget<TextField>(chapterField()).controller!.text, '09');
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD Chapter Nine');
+    });
+
+    testWidgets('MY-TITLE-03 Chapter 90 uses authoritative PiD title', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '90', utf8.encode('PiD Chapter Ninety\n'));
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('90'));
+      await pumpController(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD Chapter Ninety');
+    });
+
+    for (final int chapter in <int>[91, 99]) {
+      final String identifier = chapter == 91 ? '04' : '05';
+      testWidgets('MY-TITLE-$identifier Chapter $chapter uses stored title', (
+        WidgetTester tester,
+      ) async {
+        await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+        await tester.runAsync(() => controller.changeChapter('$chapter'));
+        await pumpController(tester);
+
+        expect(
+          tester.widget<Text>(chapterTitle()).data,
+          'Unknown Title $chapter',
+        );
+      });
+    }
+
+    testWidgets('MY-TITLE-06 renamed custom title is displayed', (
+      WidgetTester tester,
+    ) async {
+      final MemorySettingsRepository settings =
+          controller.settings as MemorySettingsRepository;
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('99'));
+      await pumpController(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'Unknown Title 99');
+
+      final Map<int, String> renamed = Map<int, String>.of(
+        controller.myLearningChapterTitles,
+      )..[99] = 'Advanced D Experiments';
+      expect(
+        await tester.runAsync(
+          () => controller.saveMyLearningChapterTitles(renamed),
+        ),
+        isTrue,
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<Text>(chapterTitle()).data,
+        'Advanced D Experiments',
+      );
+      expect(
+        settings.myLearningChapterTitles[99],
+        'Advanced D Experiments',
+      );
+      expect(find.text('Unknown Title 99'), findsNothing);
+    });
+
+    testWidgets('MY-TITLE-07 chapter change replaces selected title', (
+      WidgetTester tester,
+    ) async {
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('91'));
+      await pumpController(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'Unknown Title 91');
+
+      await tester.runAsync(() => controller.changeChapter('99'));
+      await tester.pump();
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'Unknown Title 99');
+      expect(find.text('Unknown Title 91'), findsNothing);
+    });
+
+    testWidgets('MY-TITLE-08 learning areas restore independent titles', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '08', utf8.encode('PiD Eight\n'));
+      controller.myLearningChapterTitles[91] = 'Custom Ninety One';
+      controller.myLearningChapter = '91';
+      await tester.runAsync(() => controller.changeChapter('08'));
+      await pumpController(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD Eight');
+
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.pump();
+      expect(tester.widget<Text>(chapterTitle()).data, 'Custom Ninety One');
+
+      await tester.runAsync(() => controller.changeTab(LessonTab.pidLessons));
+      await tester.runAsync(() => controller.changeChapter('08'));
+      await tester.pump();
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD Eight');
+    });
+
+    testWidgets('MY-TITLE-10 title display needs no custom lesson data', (
+      WidgetTester tester,
+    ) async {
+      final Map<String, String> before = await snapshotRepository(tester);
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('99'));
+      await pumpController(tester);
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'Unknown Title 99');
+      expect(controller.availableCustomLessons, isEmpty);
+      expect(controller.availableCustomProjects, isEmpty);
+      expect(await snapshotRepository(tester), before);
+    });
+
+    test('MY-TITLE-09 restart restores selected custom title', () async {
+      final File settingsFile = File(p.join(fixture.path, 'settings.json'));
+      await settingsFile.writeAsString(
+        jsonEncode(<String, Object?>{
+          'selectedChapter': '08',
+          'learningArea': FileSettingsRepository.myLessonsArea,
+          'myLearningChapter': '99',
+          'myLearningChapterTitles': <String, String>{
+            '91': 'Custom ninety one',
+            for (var chapter = 92; chapter <= 98; chapter++)
+              '$chapter': 'Unknown Title $chapter',
+            '99': 'Advanced D Experiments',
+          },
+        }),
+      );
+      final ChapterNavigationController restarted = ChapterNavigationController(
+        fixture,
+        settings: FileSettingsRepository(settingsFile),
+      );
+      addTearDown(restarted.dispose);
+
+      await restarted.initializeForTest();
+
+      expect(restarted.tab, LessonTab.myLessons);
+      expect(restarted.chapter, '99');
+      expect(restarted.chapterTitle, 'Advanced D Experiments');
+    });
+
+    testWidgets('MY-TITLE-12 invalid Chapter 00 preserves displayed title', (
+      WidgetTester tester,
+    ) async {
+      await writeChapterTitle(tester, '01', utf8.encode('Accepted title\n'));
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.runAsync(() => controller.changeChapter('01'));
+      await pumpController(tester);
+      expect(tester.widget<Text>(chapterTitle()).data, 'Accepted title');
+
+      expect(await controller.changeChapter('00'), isFalse);
+      await tester.pump();
+
+      expect(tester.widget<Text>(chapterTitle()).data, 'Accepted title');
+      expect(controller.chapter, '01');
+    });
+
     testWidgets('TITLE-01 reads authoritative Chapter 04 title', (
       WidgetTester tester,
     ) async {
@@ -1229,17 +1426,18 @@ void main() {
       expect(await snapshotRepository(tester), before);
     });
 
-    testWidgets('TITLE-10 title remains scoped to PiD Lessons', (
+    testWidgets('TITLE-10 My Learning reuses PiD Chapter 01 title', (
       WidgetTester tester,
     ) async {
       await writeChapterTitle(tester, '01', utf8.encode('PiD-only title\n'));
       await pumpPage(tester);
       expect(tester.widget<Text>(chapterTitle()).data, 'PiD-only title');
 
-      await tester.tap(find.widgetWithText(OutlinedButton, 'My Lessons'));
+      await tester.tap(find.widgetWithText(OutlinedButton, 'My Learning'));
       await tester.pump();
 
-      expect(chapterTitle(), findsNothing);
+      expect(chapterTitle(), findsOneWidget);
+      expect(tester.widget<Text>(chapterTitle()).data, 'PiD-only title');
     });
 
     testWidgets('TITLE-11 CRLF removes terminal CR before LF', (

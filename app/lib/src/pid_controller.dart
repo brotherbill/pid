@@ -248,6 +248,9 @@ class PidController extends ChangeNotifier {
       }
       await _loadChapter();
       if (tab == LessonTab.myLessons) {
+        _refreshChapterTitle();
+      }
+      if (tab == LessonTab.myLessons) {
         await _loadCustomLessons();
       }
       status = 'Chapter $chapter loaded.';
@@ -298,6 +301,8 @@ class PidController extends ChangeNotifier {
       _projectCache.clear();
       if (!myLearning) {
         await _loadChapter();
+      } else {
+        _refreshChapterTitle();
       }
     } catch (caught) {
       _setFailure(caught);
@@ -344,6 +349,7 @@ class PidController extends ChangeNotifier {
       } else {
         chapter = myLearningChapter;
       }
+      _refreshChapterTitle();
       activityDiagnosticVisible = false;
       if (value == LessonTab.myLessons &&
           !_customLessonsLoaded &&
@@ -848,6 +854,9 @@ class PidController extends ChangeNotifier {
       await (settings as ChapterTitleSettingsRepository)
           .saveMyLearningChapterTitles(titles);
       myLearningChapterTitles = Map<int, String>.of(titles);
+      if (tab == LessonTab.myLessons) {
+        _refreshChapterTitle();
+      }
       error = null;
       return true;
     } catch (caught) {
@@ -1031,6 +1040,19 @@ class PidController extends ChangeNotifier {
     if (availableLessons.isNotEmpty) {
       await selectLesson(availableLessons.first);
     }
+  }
+
+  void _refreshChapterTitle() {
+    if (tab == LessonTab.pidLessons) {
+      chapterTitle = lessons.readChapterTitle(chapter);
+      return;
+    }
+    final int? number = int.tryParse(chapter);
+    if (number != null && number >= 91 && number <= 99) {
+      chapterTitle = myLearningChapterTitles[number] ?? '';
+      return;
+    }
+    chapterTitle = lessons.readChapterTitle(chapter);
   }
 
   Future<void> _loadCustomLessons() async {
