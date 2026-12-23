@@ -453,38 +453,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   child: const Text('My Lessons'),
                 ),
-                if (controller.tab == LessonTab.pidLessons) ...<Widget>[
-                  const SizedBox(width: 24),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: <Widget>[
-                      SizedBox(
-                        width: 80,
-                        child: TextField(
-                          controller: _chapterController,
-                          focusNode: _chapterFocusNode,
-                          enabled: !controller.busy,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: const <TextInputFormatter>[
-                            _ChapterInputFormatter(),
-                          ],
-                          decoration: const InputDecoration(
-                            labelText: 'Chapter',
-                            hintText: '00–90',
-                            border: OutlineInputBorder(),
-                            counterText: '',
-                          ),
+                const SizedBox(width: 24),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 80,
+                      child: TextField(
+                        controller: _chapterController,
+                        focusNode: _chapterFocusNode,
+                        enabled: !controller.busy,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: const <TextInputFormatter>[
+                          _ChapterInputFormatter(),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'Chapter',
+                          hintText: '00–90',
+                          border: OutlineInputBorder(),
+                          counterText: '',
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      _TextFieldClearButton(
-                        controller: _chapterController,
-                        tooltip: 'Clear chapter',
-                        enabled: !controller.busy,
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    _TextFieldClearButton(
+                      controller: _chapterController,
+                      tooltip: 'Clear chapter',
+                      enabled: !controller.busy,
+                    ),
+                  ],
+                ),
+                if (controller.tab == LessonTab.pidLessons) ...<Widget>[
                   const SizedBox(width: 16),
                   OutlinedButton(
                     onPressed: controller.busy

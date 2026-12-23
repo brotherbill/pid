@@ -640,6 +640,94 @@ void main() {
     expect(buttonRect.left - clearRect.right, moreOrLessEquals(20, epsilon: 1));
   });
 
+  testWidgets('MY-CHAPTER selector has the same input and clear behavior', (
+    WidgetTester tester,
+  ) async {
+    controller.tab = LessonTab.myLessons;
+    await pumpPage(tester);
+
+    final Finder field = chapterField();
+    expect(field, findsOneWidget);
+    final TextField chapter = tester.widget<TextField>(field);
+    expect(tester.getRect(field).width, 80);
+    expect(find.byTooltip('Clear chapter'), findsOneWidget);
+    expect(
+      tester.getRect(find.byTooltip('Clear chapter')).left,
+      greaterThanOrEqualTo(tester.getRect(field).right),
+    );
+
+    await tester.enterText(field, '12');
+    await tester.enterText(field, '123');
+    expect(chapter.controller!.text, '12');
+    await tester.enterText(field, '1a');
+    expect(chapter.controller!.text, '12');
+
+    await tester.tap(find.byTooltip('Clear chapter'));
+    await tester.pump();
+    expect(chapter.controller!.text, isEmpty);
+    expect(controller.chapter, '01');
+
+    await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
+    await tester.pumpAndSettle();
+    expect(controller.error, FileSettingsRepository.validationMessage);
+    expect(controller.chapter, '01');
+    expect(controller.chapterLoadCount, 0);
+  });
+
+  testWidgets('MY-CHAPTER validates and shares selection without changing '
+      'student content', (WidgetTester tester) async {
+    final Project studentProject = Project(
+      id: 'student-project',
+      name: 'Student project',
+      originLessonId: 'student-lesson',
+      createdAt: DateTime.utc(2026),
+      kind: ProjectKind.custom,
+      directory: Directory(p.join(fixture.path, 'student-project')),
+    );
+    final CustomLesson studentLesson = CustomLesson(
+      id: 'student-lesson',
+      name: 'Student lesson',
+      createdAt: DateTime.utc(2026),
+      lastOpenedAt: null,
+      directory: Directory(p.join(fixture.path, 'student-lesson')),
+      projects: <Project>[studentProject],
+    );
+    controller.availableCustomLessons = <CustomLesson>[studentLesson];
+    controller.selectedCustomLesson = studentLesson;
+    controller.availableCustomProjects = <Project>[studentProject];
+    controller.selectedCustomProject = studentProject;
+    final Map<String, String> before = await snapshotRepository(tester);
+    await pumpPage(tester);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'My Lessons'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(chapterField(), '91');
+    await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
+    await tester.pumpAndSettle();
+    expect(controller.error, FileSettingsRepository.validationMessage);
+    expect(controller.chapter, '01');
+    expect(tester.widget<TextField>(chapterField()).controller!.text, '91');
+
+    await tester.enterText(chapterField(), '2');
+    await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
+    await tester.pumpAndSettle();
+    expect(controller.error, isNull);
+    expect(controller.chapter, '02');
+    expect((controller.settings as MemorySettingsRepository).chapter, '02');
+    expect(tester.widget<TextField>(chapterField()).controller!.text, '02');
+    expect(controller.selectedCustomLesson, same(studentLesson));
+    expect(controller.selectedCustomProject, same(studentProject));
+    expect(find.text('Student lesson'), findsOneWidget);
+    expect(find.text('Student project'), findsOneWidget);
+    expect(find.text('Original'), findsNothing);
+    expect(await snapshotRepository(tester), before);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'PiD Lessons'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(chapterField()).controller!.text, '02');
+    expect(find.text('2 Lessons in Chapter 02'), findsOneWidget);
+  });
+
   group('CHAPTER TITLE RED', () {
     testWidgets('TITLE-01 reads authoritative Chapter 04 title', (
       WidgetTester tester,
