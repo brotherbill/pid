@@ -32,19 +32,26 @@ abstract interface class ChapterTitleSettingsRepository {
   Future<void> saveMyLearningChapterTitles(Map<int, String> titles);
 }
 
+abstract interface class MyLearningChapterSettingsRepository {
+  Future<String> loadMyLearningChapter();
+  Future<void> saveMyLearningChapter(String chapter);
+}
+
 class FileSettingsRepository
     implements
         SettingsRepository,
         LearningAreaSettingsRepository,
-        ChapterTitleSettingsRepository {
+        ChapterTitleSettingsRepository,
+        MyLearningChapterSettingsRepository {
   static const String pidLessonsArea = 'pidLessons';
   static const String myLessonsArea = 'myLessons';
+  static const String myLearningChapterKey = 'myLearningChapter';
   static const String myLearningChapterTitlesKey = 'myLearningChapterTitles';
   static final Map<String, Future<void>> _ordinaryWriteTails =
       <String, Future<void>>{};
 
   static const String validationMessage =
-      'Chapter numbers must be whole numbers from 00 through 90.';
+      'Chapter numbers must be whole numbers from 01 through 90.';
 
   FileSettingsRepository(
     this.file, {
@@ -102,6 +109,39 @@ class FileSettingsRepository
       'learningArea',
       area,
       'PiD could not save the selected learning area.',
+    );
+  }
+
+  @override
+  Future<String> loadMyLearningChapter() async {
+    final Map<String, Object?> settings = await _readSettings();
+    final Object? value = settings[myLearningChapterKey];
+    if (value == null) {
+      return '01';
+    }
+    final String? canonical = value is String
+        ? canonicalizeMyLearningChapter(value)
+        : null;
+    if (canonical == null) {
+      throw const PidException(
+        'The selected My Learning chapter in Settings is invalid.',
+      );
+    }
+    return canonical;
+  }
+
+  @override
+  Future<void> saveMyLearningChapter(String chapter) async {
+    final String? canonical = canonicalizeMyLearningChapter(chapter);
+    if (canonical == null) {
+      throw const PidException(
+        'Chapter numbers must be whole numbers from 01 through 99.',
+      );
+    }
+    await _updateSettings(
+      myLearningChapterKey,
+      canonical,
+      'PiD could not save the selected My Learning chapter.',
     );
   }
 
@@ -491,11 +531,19 @@ class FileSettingsRepository
   }
 
   static String? canonicalizeChapter(String chapter) {
+    return _canonicalizeChapterRange(chapter, 90);
+  }
+
+  static String? canonicalizeMyLearningChapter(String chapter) {
+    return _canonicalizeChapterRange(chapter, 99);
+  }
+
+  static String? _canonicalizeChapterRange(String chapter, int maximum) {
     if (!RegExp(r'^\d+$').hasMatch(chapter)) {
       return null;
     }
     final int? number = int.tryParse(chapter);
-    if (number == null || number < 0 || number > 90) {
+    if (number == null || number < 1 || number > maximum) {
       return null;
     }
     return number.toString().padLeft(2, '0');

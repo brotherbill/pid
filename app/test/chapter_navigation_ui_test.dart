@@ -19,8 +19,12 @@ import 'package:pid/src/vscode_integration.dart';
 import 'support/repository_fixture.dart';
 
 class MemorySettingsRepository
-    implements SettingsRepository, LearningAreaSettingsRepository {
+    implements
+        SettingsRepository,
+        LearningAreaSettingsRepository,
+        MyLearningChapterSettingsRepository {
   String chapter = '01';
+  String myLearningChapter = '01';
   String learningArea = FileSettingsRepository.pidLessonsArea;
   bool failChapterSave = false;
   bool failLessonSortSave = false;
@@ -47,6 +51,17 @@ class MemorySettingsRepository
       throw const PidException('Learning area save failed.');
     }
     learningArea = area;
+  }
+
+  @override
+  Future<String> loadMyLearningChapter() async => myLearningChapter;
+
+  @override
+  Future<void> saveMyLearningChapter(String chapter) async {
+    if (failChapterSave) {
+      throw const PidException('Selected chapter save failed.');
+    }
+    myLearningChapter = chapter;
   }
 
   @override
@@ -527,29 +542,22 @@ void main() {
     );
   });
 
-  test(
-    'Chapter validation accepts 0, 1, and 90 only within the domain',
-    () async {
-      await controller.changeChapter('0');
-      expect(controller.chapter, '00');
-      expect(controller.availableLessons, isEmpty);
+  test('Chapter validation accepts 1 and 90 only within the domain', () async {
+    await controller.changeChapter('1');
+    expect(controller.chapter, '01');
+    expect(controller.availableLessons, hasLength(1));
 
-      await controller.changeChapter('1');
-      expect(controller.chapter, '01');
-      expect(controller.availableLessons, hasLength(1));
+    await controller.changeChapter('90');
+    expect(controller.chapter, '90');
+    expect(controller.availableLessons, isEmpty);
 
-      await controller.changeChapter('90');
-      expect(controller.chapter, '90');
-      expect(controller.availableLessons, isEmpty);
-
-      controller.chapterLoadCount = 0;
-      for (final String invalid in <String>['', '91', '-1', 'abc']) {
-        await controller.changeChapter(invalid);
-        expect(controller.chapter, '90', reason: 'input: $invalid');
-      }
-      expect(controller.chapterLoadCount, 0);
-    },
-  );
+    controller.chapterLoadCount = 0;
+    for (final String invalid in <String>['', '91', '-1', 'abc']) {
+      await controller.changeChapter(invalid);
+      expect(controller.chapter, '90', reason: 'input: $invalid');
+    }
+    expect(controller.chapterLoadCount, 0);
+  });
 
   test(
     'valid Chapter input uses its canonical two-digit representation',
@@ -558,6 +566,170 @@ void main() {
 
       expect(controller.chapter, '08');
       expect((controller.settings as MemorySettingsRepository).chapter, '08');
+    },
+  );
+
+  test('CHAPTER-EDIT-RED My Learning accepts 01 through 99', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    await controller.changeTab(LessonTab.myLessons);
+
+    for (final String input in <String>['01', '90', '91', '99']) {
+      expect(await controller.changeChapter(input), isTrue, reason: input);
+      expect(controller.chapter, input);
+      expect(settings.myLearningChapter, input);
+    }
+    expect(settings.chapter, '01');
+  });
+
+  test('CHAPTER-EDIT-RED My Learning canonicalizes leading zero', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    await controller.changeTab(LessonTab.myLessons);
+
+    await controller.changeChapter('8');
+    expect(controller.chapter, '08');
+    expect(settings.myLearningChapter, '08');
+  });
+
+  test(
+    'CHAPTER-EDIT-RED My Learning rejects invalid input without save',
+    () async {
+      final MemorySettingsRepository settings =
+          controller.settings as MemorySettingsRepository;
+      await controller.changeTab(LessonTab.myLessons);
+      await controller.changeChapter('91');
+      controller.chapterLoadCount = 0;
+
+      for (final String invalid in <String>['', '-1', 'abc']) {
+        expect(await controller.changeChapter(invalid), isFalse);
+        expect(controller.chapter, '91');
+        expect(settings.myLearningChapter, '91');
+      }
+      expect(controller.chapterLoadCount, 0);
+    },
+  );
+
+  test(
+    'CHAPTER-EDIT-RED PiD Lessons remains limited to 01 through 90',
+    () async {
+      final MemorySettingsRepository settings =
+          controller.settings as MemorySettingsRepository;
+
+      await controller.changeChapter('90');
+      expect(controller.chapter, '90');
+      controller.chapterLoadCount = 0;
+      for (final String invalid in <String>['91', '99']) {
+        expect(await controller.changeChapter(invalid), isFalse);
+        expect(controller.chapter, '90');
+        expect(settings.chapter, '90');
+      }
+      expect(controller.chapterLoadCount, 0);
+    },
+  );
+
+  test(
+    'CHAPTER-EDIT-RED switching areas preserves independent chapters',
+    () async {
+      final MemorySettingsRepository settings =
+          controller.settings as MemorySettingsRepository;
+      await controller.changeChapter('08');
+      await controller.changeTab(LessonTab.myLessons);
+      await controller.changeChapter('99');
+      expect(controller.chapter, '99');
+
+      await controller.changeTab(LessonTab.pidLessons);
+      expect(controller.chapter, '08');
+      expect(settings.chapter, '08');
+      expect(settings.myLearningChapter, '99');
+
+      await controller.changeTab(LessonTab.myLessons);
+      expect(controller.chapter, '99');
+    },
+  );
+
+  test('CHAPTER-EDIT-RED PiD Lessons rejects Chapter 00', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    await controller.changeChapter('08');
+
+    expect(await controller.changeChapter('00'), isFalse);
+    expect(controller.chapter, '08');
+    expect(settings.chapter, '08');
+    expect(settings.myLearningChapter, '01');
+    expect(controller.error, FileSettingsRepository.validationMessage);
+  });
+
+  test('CHAPTER-EDIT-RED My Learning rejects Chapter 00', () async {
+    final MemorySettingsRepository settings =
+        controller.settings as MemorySettingsRepository;
+    await controller.changeTab(LessonTab.myLessons);
+    await controller.changeChapter('91');
+    settings.chapter = '08';
+
+    expect(await controller.changeChapter('00'), isFalse);
+    expect(controller.chapter, '91');
+    expect(settings.myLearningChapter, '91');
+    expect(settings.chapter, '08');
+    expect(
+      controller.error,
+      'Chapter numbers must be whole numbers from 01 through 99.',
+    );
+  });
+
+  testWidgets(
+    'CHAPTER-EDIT-RED reused textbox displays My Learning leading zeros',
+    (WidgetTester tester) async {
+      await pumpPage(tester);
+      await tester.runAsync(() => controller.changeTab(LessonTab.myLessons));
+      await tester.pump();
+
+      await enterChapterAndBlur(tester, '9');
+      expect(tester.widget<TextField>(chapterField()).controller!.text, '09');
+
+      await tester.runAsync(() => controller.changeTab(LessonTab.pidLessons));
+      await tester.pump();
+      expect(tester.widget<TextField>(chapterField()).controller!.text, '01');
+    },
+  );
+
+  test(
+    'CHAPTER-EDIT-RED persisted My Learning chapter and titles survive restart',
+    () async {
+      final File settingsFile = File(p.join(fixture.path, 'settings.json'));
+      await settingsFile.writeAsString(
+        jsonEncode(<String, Object?>{
+          'selectedChapter': '08',
+          'learningArea': FileSettingsRepository.myLessonsArea,
+          'myLearningChapter': '99',
+          'myLearningChapterTitles': <String, String>{
+            '91': 'Custom ninety one',
+            for (var chapter = 92; chapter <= 99; chapter++)
+              '$chapter': 'Unknown Title $chapter',
+          },
+        }),
+      );
+      final FileSettingsRepository settings = FileSettingsRepository(
+        settingsFile,
+      );
+      final ChapterNavigationController restarted = ChapterNavigationController(
+        fixture,
+        settings: settings,
+      );
+      addTearDown(restarted.dispose);
+
+      await restarted.initializeForTest();
+
+      expect(restarted.tab, LessonTab.myLessons);
+      expect(restarted.chapter, '99');
+      expect(restarted.pidChapter, '08');
+      expect(restarted.myLearningChapter, '99');
+      expect(restarted.myLearningChapterTitles[91], 'Custom ninety one');
+      final String persisted = await settingsFile.readAsString();
+      expect(
+        jsonDecode(persisted)['myLearningChapterTitles']['91'],
+        'Custom ninety one',
+      );
     },
   );
 
@@ -605,11 +777,7 @@ void main() {
       settings: settings,
     );
     addTearDown(restarted.dispose);
-    restarted.tab =
-        await settings.loadLearningArea() ==
-            FileSettingsRepository.myLessonsArea
-        ? LessonTab.myLessons
-        : LessonTab.pidLessons;
+    await restarted.initializeForTest();
     expect(restarted.tab, LessonTab.myLessons);
     expect(restarted.chapter, '01');
 
@@ -837,6 +1005,7 @@ void main() {
     WidgetTester tester,
   ) async {
     controller.tab = LessonTab.myLessons;
+    controller.chapter = controller.myLearningChapter;
     await pumpPage(tester);
 
     final Finder field = chapterField();
@@ -862,12 +1031,15 @@ void main() {
 
     await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
     await tester.pumpAndSettle();
-    expect(controller.error, FileSettingsRepository.validationMessage);
+    expect(
+      controller.error,
+      'Chapter numbers must be whole numbers from 01 through 99.',
+    );
     expect(controller.chapter, '01');
     expect(controller.chapterLoadCount, 0);
   });
 
-  testWidgets('MY-CHAPTER validates and shares selection without changing '
+  testWidgets('MY-CHAPTER validates independently without changing '
       'student content', (WidgetTester tester) async {
     final Project studentProject = Project(
       id: 'student-project',
@@ -897,8 +1069,8 @@ void main() {
     await tester.enterText(chapterField(), '91');
     await tester.tap(find.widgetWithText(TextField, 'Filter custom lessons'));
     await tester.pumpAndSettle();
-    expect(controller.error, FileSettingsRepository.validationMessage);
-    expect(controller.chapter, '01');
+    expect(controller.error, isNull);
+    expect(controller.chapter, '91');
     expect(tester.widget<TextField>(chapterField()).controller!.text, '91');
 
     await tester.enterText(chapterField(), '2');
@@ -906,7 +1078,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.error, isNull);
     expect(controller.chapter, '02');
-    expect((controller.settings as MemorySettingsRepository).chapter, '02');
+    expect(
+      (controller.settings as MemorySettingsRepository).myLearningChapter,
+      '02',
+    );
+    expect((controller.settings as MemorySettingsRepository).chapter, '01');
     expect(tester.widget<TextField>(chapterField()).controller!.text, '02');
     expect(controller.selectedCustomLesson, same(studentLesson));
     expect(controller.selectedCustomProject, same(studentProject));
@@ -917,8 +1093,8 @@ void main() {
 
     await tester.tap(find.widgetWithText(OutlinedButton, 'PiD Lessons'));
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(chapterField()).controller!.text, '02');
-    expect(find.text('2 Lessons in Chapter 02'), findsOneWidget);
+    expect(tester.widget<TextField>(chapterField()).controller!.text, '01');
+    expect(find.text('1 Lesson in Chapter 01'), findsOneWidget);
   });
 
   group('CHAPTER TITLE RED', () {

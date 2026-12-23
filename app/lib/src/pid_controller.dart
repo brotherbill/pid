@@ -49,6 +49,8 @@ class PidController extends ChangeNotifier {
 
   LessonTab tab = LessonTab.pidLessons;
   String chapter = '01';
+  String pidChapter = '01';
+  String myLearningChapter = '01';
   String chapterTitle = '';
   Map<int, String> myLearningChapterTitles = <int, String>{};
   String filter = '';
@@ -226,7 +228,12 @@ class PidController extends ChangeNotifier {
       tab = persistedTab == FileSettingsRepository.myLessonsArea
           ? LessonTab.myLessons
           : LessonTab.pidLessons;
-      chapter = await settings.loadSelectedChapter();
+      pidChapter = await settings.loadSelectedChapter();
+      if (settings
+          case final MyLearningChapterSettingsRepository chapterSettings) {
+        myLearningChapter = await chapterSettings.loadMyLearningChapter();
+      }
+      chapter = tab == LessonTab.pidLessons ? pidChapter : myLearningChapter;
       customLessonSort = await settings.loadCustomLessonSort();
       customProjectSort = await settings.loadCustomProjectSort();
       pidTheme = await settings.loadPidTheme();
@@ -253,9 +260,14 @@ class PidController extends ChangeNotifier {
   }
 
   Future<bool> changeChapter(String value) async {
-    final String? canonical = FileSettingsRepository.canonicalizeChapter(value);
+    final bool myLearning = tab == LessonTab.myLessons;
+    final String? canonical = myLearning
+        ? FileSettingsRepository.canonicalizeMyLearningChapter(value)
+        : FileSettingsRepository.canonicalizeChapter(value);
     if (canonical == null) {
-      error = FileSettingsRepository.validationMessage;
+      error = myLearning
+          ? 'Chapter numbers must be whole numbers from 01 through 99.'
+          : FileSettingsRepository.validationMessage;
       notifyListeners();
       return false;
     }
@@ -267,11 +279,26 @@ class PidController extends ChangeNotifier {
 
     var persisted = false;
     try {
-      await settings.saveSelectedChapter(canonical);
+      if (myLearning) {
+        if (settings
+            case final MyLearningChapterSettingsRepository chapterSettings) {
+          await chapterSettings.saveMyLearningChapter(canonical);
+          myLearningChapter = canonical;
+        } else {
+          throw const PidException(
+            'My Learning chapter persistence is unavailable.',
+          );
+        }
+      } else {
+        await settings.saveSelectedChapter(canonical);
+        pidChapter = canonical;
+      }
       persisted = true;
       chapter = canonical;
       _projectCache.clear();
-      await _loadChapter();
+      if (!myLearning) {
+        await _loadChapter();
+      }
     } catch (caught) {
       _setFailure(caught);
     } finally {
@@ -312,6 +339,11 @@ class PidController extends ChangeNotifier {
         await learningSettings.saveLearningArea(persisted);
       }
       tab = value;
+      if (value == LessonTab.pidLessons) {
+        chapter = pidChapter;
+      } else {
+        chapter = myLearningChapter;
+      }
       activityDiagnosticVisible = false;
       if (value == LessonTab.myLessons &&
           !_customLessonsLoaded &&
@@ -656,6 +688,8 @@ class PidController extends ChangeNotifier {
     try {
       await resetCoordinator.reset();
       chapter = '01';
+      pidChapter = '01';
+      myLearningChapter = '01';
       chapterTitle = '';
       customLessonSort = CustomLessonSort.name;
       customProjectSort = CustomLessonSort.name;

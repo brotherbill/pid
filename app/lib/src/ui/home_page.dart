@@ -91,6 +91,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _activityDetailsExpanded = false;
         _lastDiagnosticProjectId = selectedProjectId;
         _lastDiagnosticTab = selectedTab;
+        if (!_chapterFocusNode.hasFocus) {
+          _chapterController.text = widget.controller?.chapter ?? '01';
+        }
       }
       if (widget.controller?.busy == false) {
         _busyClickAnchor = null;
@@ -468,9 +471,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         inputFormatters: const <TextInputFormatter>[
                           _ChapterInputFormatter(),
                         ],
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Chapter',
-                          hintText: '00–90',
+                          hintText: controller.tab == LessonTab.myLessons
+                              ? '01–99'
+                              : '01–90',
                           border: OutlineInputBorder(),
                           counterText: '',
                         ),
