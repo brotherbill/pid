@@ -385,7 +385,13 @@ void main() {
         'app/lib/src/pid_controller.dart',
       ]);
 
-      expect(source, isNot(contains(synchronization)));
+      const String instruction =
+          r"""'git clone https://github.com/brotherbill/pid.git "\$HOME/dev/pid"\n\n'""";
+      expect(source, contains(instruction));
+      expect(
+        source.replaceFirst(instruction, "''"),
+        isNot(contains(synchronization)),
+      );
     });
 
     test('lesson loading performs no automatic Git synchronization', () async {

@@ -152,9 +152,53 @@ Set-Location C:\dev\repos\pid\app
 flutter run -d windows
 ```
 
-The repository locator walks upward from both the current directory and the
-running executable, and requires `app/`, `chapter/`, and `dev/` under one
-repository root.
+By default, PiD uses the current user's `~/dev/repos/pid` repository on
+Linux, or `%USERPROFILE%\dev\repos\pid` on Windows. The current directory and
+executable location do not change this selection.
+
+The Linux system-package launcher sets `PID_WORKSPACE_MODE=installed`. This
+selects the current user's `~/dev/pid`
+checkout instead. An unset `PID_WORKSPACE_MODE`, or the explicit value
+`development`, selects the existing development location. Any other value is
+an error. The signal takes precedence over build configuration and executable
+location; neither mode falls back to the other.
+
+Installed mode requires an absolute, existing `HOME` and a checkout containing
+`.git`, `app/pubspec.yaml`, `chapter/`, and `dev/`. It rejects symbolic links
+at those workspace locations. Validation checks structure, not Git history or
+remote identity. PiD neither clones nor repairs a checkout. If `~/dev/pid`
+does not exist, create it yourself:
+
+```sh
+mkdir -p "$HOME/dev" &&
+git clone https://github.com/brotherbill/pid.git "$HOME/dev/pid"
+```
+
+If that path already exists but is incomplete, preserve it and resolve the
+problem manually rather than cloning over it.
+
+### Build a Debian package
+
+On an amd64 Ubuntu build host with the Flutter Linux toolchain, Python 3,
+`dpkg-deb`, and `dpkg-shlibdeps` installed, build the release from the
+repository root:
+
+```sh
+CMAKE_BUILD_PARALLEL_LEVEL=2 dart app/tool/build.dart linux release
+BUNDLE='/absolute/path/to/printed-build-workspace/build/linux/x64/release/bundle'
+OUTPUT='/absolute/path/to/existing-output-directory'
+python3 scripts/package-linux-deb.py \
+  --bundle "$BUNDLE" --output-dir "$OUTPUT"
+```
+
+Replace the placeholders with the paths printed by the build and your chosen
+output directory. The first command allocates a build number; packaging an
+existing bundle does not. The package version comes from the bundle's Flutter
+version and build number. Packaging refuses to overwrite an existing archive.
+The package installs application files under `/opt/pid` and does not create,
+modify, or remove user repositories, projects, or settings. The user must
+provide the checkout described above. Package dependencies are derived from
+the build host, so build on a compatible target distribution.
 
 ## Select and open a lesson
 
