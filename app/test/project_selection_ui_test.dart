@@ -93,6 +93,7 @@ class _ProjectSelectionController extends PidController {
   int lessonSelectionGeneration = 0;
   Future<void> Function(String name)? createVariantHandler;
   Future<void> Function(String name)? renameVariantHandler;
+  Future<void> Function(String lesson, String project)? createLessonHandler;
   Future<void> Function()? launchHandler;
   Future<void> Function()? restoreHandler;
   Future<bool> Function(String chapter)? chapterChangeHandler;
@@ -126,6 +127,16 @@ class _ProjectSelectionController extends PidController {
       return;
     }
     await super.renameVariant(name);
+  }
+
+  @override
+  Future<void> createCustomLesson(String lesson, String project) async {
+    final Future<void> Function(String, String)? handler = createLessonHandler;
+    if (handler != null) {
+      await handler(lesson, project);
+      return;
+    }
+    await super.createCustomLesson(lesson, project);
   }
 
   @override
@@ -530,6 +541,30 @@ void main() {
       () => editable.pasteText(SelectionChangedCause.toolbar),
     );
     await tester.pump();
+  }
+
+  Future<void> submitHyphenVariant(
+    WidgetTester tester, {
+    required bool rename,
+  }) async {
+    String? submitted;
+    if (rename) {
+      controller.renameVariantHandler = (String name) async => submitted = name;
+    } else {
+      controller.createVariantHandler = (String name) async => submitted = name;
+    }
+    await tester.tap(find.text(rename ? 'Rename' : 'Create'));
+    await tester.pumpAndSettle();
+    expect(submitted, isNotNull);
+    controller
+      ..renameVariantHandler = null
+      ..createVariantHandler = null;
+    await tester.runAsync(
+      () => rename
+          ? controller.renameVariant(submitted!)
+          : controller.createVariant(submitted!),
+    );
+    await tester.pumpAndSettle();
   }
 
   Finder tile(String name) => find.widgetWithText(ListTile, name);
@@ -1949,6 +1984,245 @@ void main() {
     });
   });
 
+  for (final bool custom in <bool>[false, true]) {
+    final String area = custom ? 'My Learning' : 'PiD Lessons';
+    testWidgets('INTERIOR-HYPHENS-UI $area create and rename', (
+      WidgetTester tester,
+    ) async {
+      if (custom) {
+        final CustomLesson lesson = (await tester.runAsync(
+          () => controller.customLessons.createLesson('Hyphen UI', 'Starter'),
+        ))!;
+        controller
+          ..tab = LessonTab.myLessons
+          ..availableCustomLessons = <CustomLesson>[lesson]
+          ..selectedCustomLesson = lesson
+          ..availableCustomProjects = lesson.projects
+          ..selectedCustomProject = lesson.firstProject;
+      } else {
+        await prepareRealLesson(tester, 'c01_p301_a_hyphen_ui');
+      }
+      await pumpPage(tester);
+      await openVariantDialog(tester);
+      final Finder field = variantNameField();
+      final TextEditingController input = tester
+          .widget<TextField>(field)
+          .controller!;
+      for (final String value in <String>[
+        'A',
+        'Al',
+        'Alp',
+        'Alph',
+        'Alpha',
+        'Alpha-',
+        'Alpha-B',
+        'Alpha-Be',
+        'Alpha-Bet',
+        'Alpha-Beta',
+      ]) {
+        await tester.enterText(field, value);
+        expect(input.text, value);
+      }
+      await tester.tap(find.byTooltip('Clear variant name'));
+      expect(input.text, isEmpty);
+      await tester.showKeyboard(field);
+      await pasteIntoField(tester, field, 'Alpha-Beta');
+      expect(input.text, 'Alpha-Beta');
+      await tester.enterText(field, 'Alpha--Beta');
+      input.selection = const TextSelection.collapsed(offset: 6);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      expect(input.text, 'Alpha-Beta');
+      final String prefix = custom ? 'B' : 'A';
+      expect(find.text('$prefix '), findsOneWidget);
+      await submitHyphenVariant(tester, rename: false);
+      expect(controller.error, isNull);
+      expect(controller.activeSelectedProject?.name, '$prefix Alpha-Beta');
+
+      await openVariantDialog(tester, rename: true);
+      expect(find.text('$prefix '), findsOneWidget);
+      final Finder renameField = variantNameField();
+      final TextEditingController renameInput = tester
+          .widget<TextField>(renameField)
+          .controller!;
+      expect(renameInput.text, 'Alpha-Beta');
+      await tester.enterText(renameField, 'Alpha-Beta-');
+      expect(renameInput.text, 'Alpha-Beta-');
+      await tester.enterText(renameField, 'Alpha-Beta-Gamma');
+      await submitHyphenVariant(tester, rename: true);
+      expect(controller.error, isNull);
+      expect(
+        controller.activeSelectedProject?.name,
+        '$prefix Alpha-Beta-Gamma',
+      );
+    });
+
+    testWidgets('INTERIOR-HYPHENS-UI $area rejects invalid commits', (
+      WidgetTester tester,
+    ) async {
+      if (custom) {
+        final CustomLesson lesson = (await tester.runAsync(
+          () => controller.customLessons.createLesson('Hyphen invalid', 'Start'),
+        ))!;
+        controller
+          ..tab = LessonTab.myLessons
+          ..availableCustomLessons = <CustomLesson>[lesson]
+          ..selectedCustomLesson = lesson
+          ..availableCustomProjects = lesson.projects
+          ..selectedCustomProject = lesson.firstProject;
+      } else {
+        await prepareRealLesson(tester, 'c01_p302_a_hyphen_invalid');
+      }
+      await pumpPage(tester);
+      final String originalId = controller.activeSelectedProject!.id;
+      for (final String invalid in <String>[
+        '-Alpha',
+        'Alpha-',
+        'Alpha--Beta',
+      ]) {
+        await openVariantDialog(tester);
+        final Finder field = variantNameField();
+        await tester.enterText(field, invalid);
+        expect(tester.widget<TextField>(field).controller!.text, invalid);
+        await submitHyphenVariant(tester, rename: false);
+        expect(controller.error, isNotNull);
+        expect(controller.activeSelectedProject?.id, originalId);
+        expect(
+          custom
+              ? controller.availableCustomProjects
+              : controller.availableProjects,
+          hasLength(1),
+        );
+      }
+      await tester.runAsync(() => controller.createVariant('Valid'));
+      await tester.pumpAndSettle();
+      final String validName = controller.activeSelectedProject!.name;
+      for (final String invalid in <String>[
+        '-Alpha',
+        'Alpha-',
+        'Alpha--Beta',
+      ]) {
+        await openVariantDialog(tester, rename: true);
+        final Finder field = variantNameField();
+        await tester.enterText(field, invalid);
+        expect(tester.widget<TextField>(field).controller!.text, invalid);
+        await submitHyphenVariant(tester, rename: true);
+        expect(controller.error, isNotNull);
+        expect(controller.activeSelectedProject?.name, validName);
+      }
+    });
+  }
+
+  testWidgets('INTERIOR-HYPHENS-UI variant deletion and replacement', (
+    WidgetTester tester,
+  ) async {
+    await prepareRealLesson(tester, 'c01_p303_a_hyphen_editing');
+    await pumpPage(tester);
+    await openVariantDialog(tester);
+    final Finder field = variantNameField();
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    expect(input.text, 'Alpha-Beta');
+    input.selection = const TextSelection.collapsed(offset: 6);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, 'AlphaBeta');
+    await tester.enterText(field, 'Alpha-Beta');
+    input.selection = const TextSelection.collapsed(offset: 5);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    expect(input.text, 'AlphaBeta');
+    await tester.enterText(field, 'Alpha-Beta');
+    input.selection = const TextSelection(baseOffset: 4, extentOffset: 7);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'AlphXeta',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+    );
+    await tester.pump();
+    expect(input.text, 'AlphXeta');
+    await tester.enterText(field, 'Alpha--Beta');
+    expect(input.text, 'Alpha--Beta');
+    input.selection = const TextSelection.collapsed(offset: 6);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    expect(input.text, 'Alpha-Beta');
+    await tester.enterText(field, 'A-B');
+    input.selection = const TextSelection.collapsed(offset: 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, '-B');
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    expect(input.text, 'B');
+    await tester.enterText(field, 'Alpha - Beta');
+    expect(input.text, 'Alpha - Beta');
+  });
+
+  testWidgets('INTERIOR-HYPHENS-UI initial My Learning project', (
+    WidgetTester tester,
+  ) async {
+    controller.tab = LessonTab.myLessons;
+    await pumpPage(tester);
+    for (final String name in <String>[
+      '-Alpha',
+      'Alpha-',
+      'Alpha--Beta',
+      'Alpha-Beta',
+    ]) {
+      await tester.tap(find.text('New Lesson'));
+      await tester.pumpAndSettle();
+      final Finder lesson = find.widgetWithText(TextField, 'Lesson name');
+      final Finder project = find.widgetWithText(
+        TextField,
+        'Initial project name',
+      );
+      await tester.enterText(lesson, 'Alpha--Beta');
+      await tester.enterText(project, name);
+      (String, String)? submitted;
+      controller.createLessonHandler = (String lesson, String project) async {
+        submitted = (lesson, project);
+      };
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(submitted, ('Alpha--Beta', name));
+      controller.createLessonHandler = null;
+      await tester.runAsync(
+        () => controller.createCustomLesson(submitted!.$1, submitted!.$2),
+      );
+      await tester.pumpAndSettle();
+      if (name == 'Alpha-Beta') {
+        expect(controller.error, isNull);
+        expect(controller.selectedCustomLesson?.name, 'Alpha--Beta');
+        expect(controller.selectedCustomProject?.name, 'A Alpha-Beta');
+      } else {
+        expect(controller.error, isNotNull, reason: name);
+        expect(controller.availableCustomLessons, isEmpty, reason: name);
+      }
+    }
+  });
+
+  testWidgets('INTERIOR-HYPHENS-UI initial dialog survives submission rebuild', (
+    WidgetTester tester,
+  ) async {
+    controller.tab = LessonTab.myLessons;
+    controller.createLessonHandler = (String lesson, String project) async {
+      controller.notifyListeners();
+    };
+    await pumpPage(tester);
+    await tester.tap(find.text('New Lesson'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Lesson name'),
+      'Lesson',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Initial project name'),
+      'Alpha-Beta',
+    );
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.text('New Custom Lesson'), findsNothing);
+  });
+
   testWidgets('NAME-01..18 filters ordinary typing using the ASCII contract', (
     WidgetTester tester,
   ) async {
@@ -1980,7 +2254,7 @@ void main() {
       'MiXeD_Name09': 'MiXeDName09',
       '1First': 'First',
       '_First': 'First',
-      'A b-Cé': 'A bC',
+      'A b-Cé': 'A b-C',
       'Name_': 'Name',
     });
   });
@@ -2049,7 +2323,7 @@ void main() {
         selection: originalSelection,
       );
 
-      await pasteIntoField(tester, field, '-bad');
+      await pasteIntoField(tester, field, '_bad');
 
       expect(
         input.value,
@@ -2109,7 +2383,7 @@ void main() {
         ('NAME-43', '_Name', 'letter', false),
         ('NAME-44', '1Name', 'letter', false),
         ('NAME-45', 'Name  With Spaces', 'space', false),
-        ('NAME-46', 'Name-With-Hyphen', 'hyphen', false),
+        ('NAME-46', 'Name--With-Hyphen', 'hyphen', false),
         ('NAME-47', 'Name_', 'underscore', false),
         ('NAME-48', 'Nämé', 'ASCII', false),
         ('NAME-49', 'A' * 41, '40', false),

@@ -345,7 +345,27 @@ class _MyLearningChapterTitlesDialogState
           ),
       };
   String? _error;
+  bool _isInputError = false;
   bool _saving = false;
+
+  void _reportInputRejection(int chapter, _TitleInputRejection reason) {
+    setState(() {
+      _isInputError = true;
+      _error = switch (reason) {
+        _TitleInputRejection.tooLong =>
+          'Chapter $chapter: title cannot exceed 40 characters.',
+        _TitleInputRejection.invalid =>
+          'Chapter $chapter: invalid characters or spacing.',
+      };
+    });
+  }
+
+  void _clearInputError() {
+    if (_isInputError) {
+      _error = null;
+      _isInputError = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -364,8 +384,10 @@ class _MyLearningChapterTitlesDialogState
       final String title = trimmed[chapter]!;
       if (!FileSettingsRepository.isValidMyLearningChapterTitle(title)) {
         setState(() {
-          _error =
-              'Chapter $chapter title must contain between 3 and 40 characters.';
+          _isInputError = false;
+          _error = title.contains('-') && title.length >= 3 && title.length <= 40
+              ? 'Chapter $chapter title: hyphens must be interior and non-consecutive.'
+              : 'Chapter $chapter title must contain between 3 and 40 characters.';
         });
         return;
       }
@@ -373,6 +395,7 @@ class _MyLearningChapterTitlesDialogState
     setState(() {
       _saving = true;
       _error = null;
+      _isInputError = false;
     });
     final bool saved = await widget.controller.saveMyLearningChapterTitles(
       trimmed,
@@ -400,38 +423,69 @@ class _MyLearningChapterTitlesDialogState
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            for (var chapter = 91; chapter <= 99; chapter++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    SizedBox(width: 88, child: Text('Chapter $chapter')),
-                    Expanded(
-                      child: TextField(
-                        key: ValueKey<String>('my-learning-title-$chapter'),
-                        controller: _controllers[chapter],
-                        enabled: !_saving,
-                        inputFormatters: const <TextInputFormatter>[
-                          _MyLearningTitleFormatter(),
-                        ],
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          isDense: true,
-                          border: OutlineInputBorder(),
+                    for (var chapter = 91; chapter <= 99; chapter++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 88,
+                              child: Text('Chapter $chapter'),
+                            ),
+                            Expanded(
+                              child: TextField(
+                                key: ValueKey<String>('my-learning-title-$chapter'),
+                                controller: _controllers[chapter],
+                                enabled: !_saving,
+                                inputFormatters: <TextInputFormatter>[
+                                  _MyLearningTitleFormatter(
+                                    onRejected: (_TitleInputRejection reason) =>
+                                        _reportInputRejection(chapter, reason),
+                                  ),
+                                ],
+                                onChanged: (_) => setState(_clearInputError),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton(
+                              tooltip: 'Clear Chapter $chapter title',
+                              constraints: const BoxConstraints.tightFor(
+                                width: 40,
+                                height: 40,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: _saving
+                                  ? null
+                                  : () => setState(() {
+                                      _controllers[chapter]!.clear();
+                                      _clearInputError();
+                                    }),
+                              icon: const Icon(Icons.close),
+                            ),
+                            const SizedBox(width: 12),
+                            SizedBox(
+                              width: 160,
+                              child: Text(
+                                '${(40 - _controllers[chapter]!.text.length).clamp(0, 40)} characters remaining',
+                                textAlign: TextAlign.right,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    SizedBox(
-                      width: 160,
-                      child: Text(
-                        '${(40 - _controllers[chapter]!.text.length).clamp(0, 40)} characters remaining',
-                        textAlign: TextAlign.right,
-                      ),
-                    ),
                   ],
                 ),
               ),
+            ),
             if (_error != null)
               Align(
                 alignment: Alignment.centerLeft,
@@ -457,19 +511,28 @@ class _MyLearningChapterTitlesDialogState
   }
 }
 
+enum _TitleInputRejection { tooLong, invalid }
+
 class _MyLearningTitleFormatter extends TextInputFormatter {
-  const _MyLearningTitleFormatter();
+  const _MyLearningTitleFormatter({required this.onRejected});
+
+  final ValueChanged<_TitleInputRejection> onRejected;
 
   @override
   TextEditingValue formatEditUpdate(
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
+    if (newValue.text.length > 40) {
+      onRejected(_TitleInputRejection.tooLong);
+      return oldValue;
+    }
     if (newValue.text.isEmpty ||
-        RegExp(r'^[A-Za-z](?:[A-Za-z0-9]| (?=[A-Za-z0-9])| +$)*$')
+        RegExp(r'^[A-Za-z-](?:[A-Za-z0-9-]| (?=[A-Za-z0-9-])| +$)*$')
             .hasMatch(newValue.text)) {
       return newValue;
     }
+    onRejected(_TitleInputRejection.invalid);
     return oldValue;
   }
 }

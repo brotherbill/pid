@@ -256,7 +256,6 @@ class PidController extends ChangeNotifier {
       if (tab == LessonTab.myLessons) {
         await _loadCustomLessons();
       }
-      status = 'Chapter $chapter loaded.';
     } catch (caught) {
       _setFailure(caught);
     } finally {

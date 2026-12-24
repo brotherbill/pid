@@ -1027,9 +1027,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final TextEditingController projectController = TextEditingController(
       text: 'Hello World',
     );
+    ModalRoute<(String, String)>? dialogRoute;
     final (String, String)? names = await showDialog<(String, String)>(
       context: context,
       builder: (BuildContext context) {
+        dialogRoute = ModalRoute.of<(String, String)>(context);
         return AlertDialog(
           title: const Text('New Custom Lesson'),
           content: Column(
@@ -1089,9 +1091,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       },
     );
+    if (dialogRoute != null) {
+      await dialogRoute!.completed;
+    }
     lessonController.dispose();
     projectController.dispose();
-    if (names != null) {
+    if (names != null && mounted) {
       await controller.createCustomLesson(names.$1, names.$2);
     }
   }
@@ -2552,7 +2557,8 @@ class _ProjectDescriptionInputFormatter extends TextInputFormatter {
     if (value.isEmpty) {
       return true;
     }
-    if (!ProjectNameRules.isAsciiLetter(value.codeUnitAt(0))) {
+    if (!ProjectNameRules.isAsciiLetter(value.codeUnitAt(0)) &&
+        value.codeUnitAt(0) != 0x2d) {
       return false;
     }
     if (allowSpaces) {
@@ -2560,8 +2566,9 @@ class _ProjectDescriptionInputFormatter extends TextInputFormatter {
         return false;
       }
       try {
+        // Validate other editing rules without rejecting intermediate hyphens.
         ProjectNameRules.validateDescriptiveName(
-          ProjectNameRules.trimTrailingSpaces(value),
+          ProjectNameRules.trimTrailingSpaces(value.replaceAll('-', 'A')),
           prefixLength: 1,
         );
         return true;

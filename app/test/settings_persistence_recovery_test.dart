@@ -101,6 +101,54 @@ void main() {
     expect(await settings.loadMyLearningChapterTitles(), titles);
   });
 
+  group('INTERIOR-HYPHENS chapter title domain', () {
+    const cases = <(String, bool)>[
+      ('Alpha-Beta', true),
+      ('Alpha-Beta-Gamma', true),
+      ('A-B', true),
+      ('Alpha-2', true),
+      ('-Alpha', false),
+      ('Alpha-', false),
+      ('Alpha--Beta', false),
+      ('Alpha---Beta', false),
+      ('Alpha-Beta-', false),
+      ('Alpha-Beta--Gamma', false),
+      ('Alpha - Beta', true),
+    ];
+    for (final (String title, bool valid) in cases) {
+      test(title, () {
+        expect(
+          FileSettingsRepository.isValidMyLearningChapterTitle(title),
+          valid,
+        );
+      });
+    }
+
+    test('retains the 3-40 character and whitespace limits', () {
+      expect(FileSettingsRepository.isValidMyLearningChapterTitle('AB'), false);
+      expect(
+        FileSettingsRepository.isValidMyLearningChapterTitle('${'A' * 38}-B'),
+        true,
+      );
+      expect(
+        FileSettingsRepository.isValidMyLearningChapterTitle('${'A' * 39}-B'),
+        false,
+      );
+      expect(
+        FileSettingsRepository.isValidMyLearningChapterTitle(' Alpha-Beta'),
+        false,
+      );
+      expect(
+        FileSettingsRepository.isValidMyLearningChapterTitle('Alpha-Beta '),
+        false,
+      );
+      expect(
+        FileSettingsRepository.isValidMyLearningChapterTitle('Alpha  Beta'),
+        false,
+      );
+    });
+  });
+
   test('RECOVERY-01b valid reads create no Settings artifacts', () async {
     await live.writeAsString(previous);
 

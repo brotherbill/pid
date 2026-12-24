@@ -923,11 +923,12 @@ class ProjectStore {
     final String name = requested.trim();
     if (name.length > 80 ||
         name.isEmpty ||
+        name.contains('--') ||
         !RegExp(r'^[A-Za-z][A-Za-z0-9 _-]*[A-Za-z0-9]$|^[A-Za-z]$')
             .hasMatch(name)) {
       throw PidException(
         'The project name is not valid.',
-        'Use 1-80 characters, beginning with a letter and ending with a letter or digit.',
+        'Use 1-80 characters, beginning with a letter and ending with a letter or digit. Hyphens must be interior and non-consecutive.',
       );
     }
     return name;

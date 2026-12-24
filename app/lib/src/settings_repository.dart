@@ -82,7 +82,9 @@ class FileSettingsRepository
   static bool isValidMyLearningChapterTitle(String title) =>
       title.length >= 3 &&
       title.length <= 40 &&
-      RegExp(r'^[A-Za-z](?:[A-Za-z0-9]| (?=[A-Za-z0-9]))*$').hasMatch(title);
+      !title.contains('  ') &&
+      !title.contains('--') &&
+      RegExp(r'^[A-Za-z](?:[A-Za-z0-9 -]*[A-Za-z0-9])?$').hasMatch(title);
 
   @override
   Future<String> loadLearningArea() async {

@@ -299,6 +299,325 @@ void main() {
     await tester.pump();
   }
 
+  for (final String chapter in <String>['91', '99']) {
+    testWidgets('SETTINGS-FEEDBACK chapter $chapter loads without feedback', (
+      WidgetTester tester,
+    ) async {
+      await tester.runAsync(() async {
+        final FileSettingsRepository settings =
+            harness.controller.settings as FileSettingsRepository;
+        await settings.saveLearningArea(FileSettingsRepository.myLessonsArea);
+        await settings.saveMyLearningChapter(chapter);
+      });
+      await pumpMyChapterApp(tester);
+      expect(myChapterController.chapter, chapter);
+      expect(myChapterController.myLearningChapter, chapter);
+      await openSettings(tester);
+      expect(find.text('Chapter $chapter loaded.'), findsNothing);
+    });
+  }
+
+  testWidgets('SETTINGS-FEEDBACK keyboard Paste reports rejection reasons', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    final TextEditingController input =
+        tester.widget<TextField>(field).controller!;
+    input.selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+    final TextEditingValue before = input.value;
+    String clipboard = 'Q' * 36;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, Object?>{'text': clipboard};
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    Future<void> keyboardPaste() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    await keyboardPaste();
+    expect(input.value, before);
+    const String tooLong = 'Chapter 91: title cannot exceed 40 characters.';
+    expect(find.text(tooLong), findsOneWidget);
+
+    clipboard = 'Bad!Name';
+    await keyboardPaste();
+    expect(input.value, before);
+    const String invalid = 'Chapter 91: invalid characters or spacing.';
+    expect(find.text(tooLong), findsNothing);
+    expect(find.text(invalid), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (Widget widget) => widget is SelectableText && widget.data == invalid,
+      ),
+      findsOneWidget,
+    );
+    clipboard = 'Q';
+    await keyboardPaste();
+    expect(input.text, 'AlQeta');
+    expect(find.text(invalid), findsNothing);
+  });
+
+  testWidgets('SETTINGS-FEEDBACK rejected ordinary editing is not Paste', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    await tester.enterText(field, 'Alpha');
+    await tester.enterText(field, 'Alpha!');
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, 'Alpha');
+    expect(
+      find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is SelectableText && (widget.data?.contains('Paste') ?? false),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('CHAPTER-PASTE-ERROR length is inline and copyable', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    tester.view.physicalSize = const Size(1280, 768);
+    await tester.pumpAndSettle();
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    input.selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+    final TextEditingValue before = input.value;
+    await pasteIntoTitle(tester, field, 'Q' * 36);
+    expect(input.value, before);
+
+    const String message = 'Chapter 91: title cannot exceed 40 characters.';
+    final Finder error = find.byWidgetPredicate(
+      (Widget widget) => widget is SelectableText && widget.data == message,
+    );
+    expect(error, findsOneWidget);
+    final Rect screen = Offset.zero & const Size(1280, 768);
+    expect(screen.contains(tester.getCenter(error)), isTrue);
+    await tester.ensureVisible(titleEditor(99));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(error).top,
+      greaterThanOrEqualTo(tester.getRect(titleEditor(99)).bottom),
+    );
+    final Rect dialog = tester.getRect(find.byType(AlertDialog));
+    for (final String action in <String>['Cancel', 'Save']) {
+      expect(dialog.contains(tester.getCenter(find.text(action))), isTrue);
+      expect(screen.contains(tester.getCenter(find.text(action))), isTrue);
+    }
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    final EditableTextState selectable = tester.state<EditableTextState>(
+      find.descendant(of: error, matching: find.byType(EditableText)),
+    );
+    selectable.selectAll(SelectionChangedCause.toolbar);
+    selectable.copySelection(SelectionChangedCause.toolbar);
+    await tester.pump();
+    expect(copied, message);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(titleEditor(91), findsNothing);
+    expect(myChapterController.titleSaveCalls, 0);
+  });
+
+  testWidgets('CHAPTER-PASTE-ERROR replaces and clears rejected input', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    input.selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+    final TextEditingValue before = input.value;
+    await pasteIntoTitle(tester, field, 'Bad!Name');
+    expect(input.value, before);
+    const String invalid = 'Chapter 91: invalid characters or spacing.';
+    const String tooLong = 'Chapter 91: title cannot exceed 40 characters.';
+    expect(find.text(invalid), findsOneWidget);
+    expect(find.byType(SelectableText).evaluate().where((element) {
+      final SelectableText widget = element.widget as SelectableText;
+      return widget.data == invalid || widget.data == tooLong;
+    }), hasLength(1));
+
+    await pasteIntoTitle(tester, field, 'Q' * 36);
+    expect(input.value, before);
+    expect(find.text(invalid), findsNothing);
+    expect(find.text(tooLong), findsOneWidget);
+    await pasteIntoTitle(tester, field, 'Q');
+    expect(input.text, 'AlQeta');
+    expect(find.text(tooLong), findsNothing);
+
+    await pasteIntoTitle(tester, field, '!');
+    expect(find.text(invalid), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear Chapter 91 title'));
+    await tester.pump();
+    expect(input.text, isEmpty);
+    expect(find.text(invalid), findsNothing);
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.runAsync(() async {
+      tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed!();
+      for (var attempt = 0;
+          attempt < 1000 && myChapterController.settingsBusy;
+          attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(myChapterController.titleSaveCalls, 1);
+    expect(myChapterController.myLearningChapterTitles[91], 'Alpha-Beta');
+    expect(titleEditor(91), findsNothing);
+  });
+
+  testWidgets('CHAPTER-TITLE-CORRECTIVE X clears without saving', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    final String before = (await tester.runAsync(
+      () => harness.settingsFile.readAsString(),
+    ))!;
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    final Finder clear = find.byTooltip('Clear Chapter 91 title');
+    expect(clear, findsOneWidget);
+    for (var chapter = 91; chapter <= 99; chapter++) {
+      final Finder chapterClear = find.byTooltip('Clear Chapter $chapter title');
+      expect(chapterClear, findsOneWidget);
+      expect(
+        tester.getRect(chapterClear).left,
+        greaterThanOrEqualTo(tester.getRect(titleEditor(chapter)).right),
+      );
+    }
+    final String other = tester
+        .widget<TextField>(titleEditor(92))
+        .controller!
+        .text;
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.tap(clear);
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(titleEditor(92)).controller!.text, other);
+    expect(find.text('40 characters remaining'), findsOneWidget);
+    expect(myChapterController.titleSaveCalls, 0);
+    expect(
+      await tester.runAsync(() => harness.settingsFile.readAsString()),
+      before,
+    );
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Chapter 91 title must contain between 3 and 40 characters.'),
+      findsOneWidget,
+    );
+    expect(myChapterController.titleSaveCalls, 0);
+    expect(
+      await tester.runAsync(() => harness.settingsFile.readAsString()),
+      before,
+    );
+  });
+
+  testWidgets('CHAPTER-TITLE-CORRECTIVE typing stops at 40', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    await tester.enterText(field, '');
+    for (var length = 1; length <= 40; length++) {
+      await tester.enterText(field, 'A' * length);
+      expect(input.text, 'A' * length);
+    }
+    final TextEditingValue atLimit = input.value;
+    await tester.enterText(field, 'A' * 41);
+    await tester.pump();
+    expect(input.value, atLimit);
+    expect(find.text('0 characters remaining'), findsOneWidget);
+  });
+
+  testWidgets('CHAPTER-TITLE-CORRECTIVE valid paste and atomic length limit', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    await tester.enterText(field, 'Alpha');
+    await pasteIntoTitle(tester, field, '-Beta');
+    expect(input.text, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    input.selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+    final TextEditingValue before = input.value;
+    await pasteIntoTitle(tester, field, 'Q' * 36);
+    expect(input.value, before);
+    await pasteIntoTitle(tester, field, 'Q' * 35);
+    expect(input.text, 'Al${'Q' * 35}eta');
+    expect(input.text.length, 40);
+  });
+
+  testWidgets('CHAPTER-TITLE-CORRECTIVE invalid paste preserves selection', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    input.selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+    final TextEditingValue before = input.value;
+    await pasteIntoTitle(tester, field, 'Bad!Name');
+    expect(input.value, before);
+    await pasteIntoTitle(tester, field, 'Q');
+    expect(input.text, 'AlQeta');
+  });
+
   testWidgets('CHAPTER-TITLE-RED-01 Settings entry opens the nine-row modal', (
     WidgetTester tester,
   ) async {
@@ -412,6 +731,102 @@ void main() {
     },
   );
 
+  testWidgets('INTERIOR-HYPHENS-UI chapter typing, paste, and editing', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    final TextEditingController input = tester
+        .widget<TextField>(field)
+        .controller!;
+    await tester.enterText(field, '');
+    for (final String value in <String>[
+      'A',
+      'Al',
+      'Alp',
+      'Alph',
+      'Alpha',
+      'Alpha-',
+      'Alpha-B',
+      'Alpha-Be',
+      'Alpha-Bet',
+      'Alpha-Beta',
+    ]) {
+      await tester.enterText(field, value);
+      expect(input.text, value);
+    }
+
+    await tester.enterText(field, '');
+    await pasteIntoTitle(tester, field, 'Alpha-Beta');
+    expect(input.text, 'Alpha-Beta');
+    await tester.showKeyboard(field);
+    input.selection = const TextSelection.collapsed(offset: 6);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, 'AlphaBeta');
+    await tester.enterText(field, 'Alpha-Beta');
+    input.selection = const TextSelection.collapsed(offset: 5);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    expect(input.text, 'AlphaBeta');
+    await tester.enterText(field, 'Alpha-Beta');
+    input.selection = const TextSelection(baseOffset: 4, extentOffset: 7);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'AlphXeta',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+    );
+    await tester.pump();
+    expect(input.text, 'AlphXeta');
+    await tester.enterText(field, 'A-B');
+    input.selection = const TextSelection.collapsed(offset: 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, '-B');
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    expect(input.text, 'B');
+    await tester.enterText(field, 'Alpha - Beta');
+    expect(input.text, 'Alpha - Beta');
+  });
+
+  testWidgets('INTERIOR-HYPHENS-UI chapter invalid save and correction', (
+    WidgetTester tester,
+  ) async {
+    await pumpMyChapterApp(tester);
+    await openTitleEditor(tester);
+    final Finder field = titleEditor(91);
+    for (final String invalid in <String>[
+      '-Alpha',
+      'Alpha-',
+      'Alpha--Beta',
+    ]) {
+      await tester.enterText(field, invalid);
+      expect(tester.widget<TextField>(field).controller!.text, invalid);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(titleEditor(91), findsOneWidget);
+      expect(myChapterController.titleSaveCalls, 0);
+      expect(
+        find.textContaining('hyphens must be interior and non-consecutive'),
+        findsOneWidget,
+      );
+    }
+
+    await tester.enterText(field, 'Alpha-Beta');
+    await tester.runAsync(() async {
+      tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed!();
+      for (var attempt = 0;
+          attempt < 1000 && myChapterController.settingsBusy;
+          attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(myChapterController.titleSaveCalls, 1);
+    expect(titleEditor(91), findsNothing);
+    expect(myChapterController.myLearningChapterTitles[91], 'Alpha-Beta');
+  });
+
   testWidgets(
     'CHAPTER-TITLE-RED-04 save enforces 2, 3, 40, 41 and trailing trim',
     (WidgetTester tester) async {
@@ -445,7 +860,7 @@ void main() {
 
       await tester.enterText(titleEditor(91), 'Abc');
       await tester.enterText(titleEditor(92), 'A' * 40);
-      await tester.enterText(titleEditor(93), 'A' * 41);
+      tester.widget<TextField>(titleEditor(93)).controller!.text = 'A' * 41;
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(
@@ -575,7 +990,7 @@ void main() {
     await openTitleEditor(tester);
     await tester.enterText(titleEditor(91), 'ABC');
     await tester.enterText(titleEditor(92), 'A' * 40);
-    await tester.enterText(titleEditor(93), 'A' * 41);
+    tester.widget<TextField>(titleEditor(93)).controller!.text = 'A' * 41;
     await tester.pump();
     expect(find.text('0 characters remaining'), findsNWidgets(2));
     await tester.tap(find.text('Save'));

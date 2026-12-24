@@ -992,6 +992,12 @@ class CustomLessonStore {
 
   static String _validateName(String requested, String kind) {
     final String name = requested;
+    if (kind == 'project' && name.contains('--')) {
+      throw const PidException(
+        'The project name is not valid.',
+        'Hyphens must be interior and non-consecutive.',
+      );
+    }
     final bool valid = name.length <= 80 && namePattern.hasMatch(name);
     if (!valid) {
       final PidException error = PidException(

@@ -7,7 +7,7 @@ class ProjectNameRules {
 
   static const int maximumFullNameLength = 40;
   static final RegExp _descriptiveNamePattern = RegExp(
-    r'^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+)*$',
+    r'^[A-Za-z](?:[A-Za-z0-9 -]*[A-Za-z0-9])?$',
   );
   static int maximumDescriptionLength(int prefixLength) {
     if (prefixLength < 1 || prefixLength > 2) {
@@ -50,10 +50,10 @@ class ProjectNameRules {
         'Underscores are not permitted in a descriptive project name.',
       );
     }
-    if (name.contains('-')) {
+    if (name.endsWith('-') || name.contains('--')) {
       throw PidException(
         'The project name $displayed is not valid.',
-        'Hyphens are not permitted in a descriptive project name.',
+        'Hyphens must be interior and non-consecutive.',
       );
     }
     if (name.startsWith(' ') || name.contains('  ')) {
@@ -65,7 +65,7 @@ class ProjectNameRules {
     if (!_descriptiveNamePattern.hasMatch(name)) {
       throw PidException(
         'The project name $displayed is not valid.',
-        'Use only ASCII letters, digits, and single spaces between words.',
+        'Use only ASCII letters, digits, interior hyphens, and single spaces between words.',
       );
     }
     return name;

@@ -361,6 +361,120 @@ void main() {
         (MapEntry<String, String> entry) => right[entry.key] == entry.value,
       );
 
+  group('INTERIOR-HYPHENS project domain', () {
+    const cases = <(String, bool)>[
+      ('Alpha-Beta', true),
+      ('Alpha-Beta-Gamma', true),
+      ('A-B', true),
+      ('Alpha-2', true),
+      ('-Alpha', false),
+      ('Alpha-', false),
+      ('Alpha--Beta', false),
+      ('Alpha---Beta', false),
+      ('Alpha-Beta-', false),
+      ('Alpha-Beta--Gamma', false),
+      ('Alpha - Beta', true),
+    ];
+
+    for (final (String name, bool valid) in cases) {
+      for (final bool rename in <bool>[false, true]) {
+        test('${rename ? 'rename' : 'create'} description $name', () {
+          for (final int prefixLength in <int>[1, 2]) {
+            String validate() => rename
+                ? ProjectNameRules.validateRenameDescription(
+                    name,
+                    prefixLength: prefixLength,
+                  )
+                : ProjectNameRules.validateDescriptiveName(
+                    name,
+                    prefixLength: prefixLength,
+                  );
+            if (valid) {
+              expect(validate(), name);
+            } else {
+              expect(validate, throwsA(isA<PidException>()));
+            }
+          }
+        });
+      }
+
+      test('initial custom project $name', () async {
+        Future<CustomLesson> create() =>
+            customStore.createLesson('Hyphen test', name);
+        if (valid) {
+          final CustomLesson created = await create();
+          expect(created.projects.single.name, 'A $name');
+          expect(
+            (await customStore.discoverLessons())
+                .singleWhere((lesson) => lesson.id == created.id)
+                .projects
+                .single
+                .name,
+            'A $name',
+          );
+        } else {
+          await expectLater(create(), throwsA(isA<PidException>()));
+        }
+      });
+
+      for (final String collectionName in <String>['ordinary', 'custom']) {
+        test('legacy $collectionName rename $name', () async {
+          final collection = collections().singleWhere(
+            (value) => value.name == collectionName,
+          );
+          final Project legacy = await collection.seed(
+            collection.original,
+            'legacy-hyphen',
+            'Legacy',
+            1,
+          );
+          if (valid) {
+            final Project renamed = await collection.rename(legacy, name);
+            expect(renamed.name, name);
+            expect(
+              (await collection.discover())
+                  .singleWhere((project) => project.id == legacy.id)
+                  .name,
+              name,
+            );
+          } else {
+            await expectLater(
+              collection.rename(legacy, name),
+              throwsA(isA<PidException>()),
+            );
+          }
+        });
+      }
+    }
+
+    test('custom project hyphens can be adjacent to underscores', () async {
+      final CustomLesson created = await customStore.createLesson(
+        'Underscore adjacency',
+        'Alpha-_Beta',
+      );
+      expect(created.projects.single.name, 'A Alpha-_Beta');
+      final Project legacy = await _seedCustomProject(
+        created,
+        created.projects.single,
+        'legacy-adjacency',
+        'Legacy',
+        1,
+      );
+      expect(
+        (await customStore.renameProject(legacy, 'Alpha_-Beta')).name,
+        'Alpha_-Beta',
+      );
+    });
+
+    test('lesson-name validation remains unchanged', () async {
+      final CustomLesson created = await customStore.createLesson(
+        'Alpha--Beta',
+        'Valid',
+      );
+      expect(created.name, 'Alpha--Beta');
+    });
+  });
+
   group('UOW 1 shared project-name rules', () {
     for (final (int, String) prefix in <(int, String)>[(1, 'A'), (2, 'AA')]) {
       final int prefixLength = prefix.$1;
@@ -419,7 +533,6 @@ void main() {
             '1Name',
             'Name_',
             'Two  Words',
-            'Two-Words',
             'Nämé',
           ]) {
             expect(
@@ -497,13 +610,18 @@ void main() {
     }
 
     test('accepts and rejects the approved ASCII character shapes', () {
-      const List<String> validNames = <String>['Hello', 'abc123', 'A1 B2', 'Z'];
+      const List<String> validNames = <String>[
+        'Hello',
+        'abc123',
+        'A1 B2',
+        'Z',
+        'A-B',
+      ];
       const List<String> invalidNames = <String>[
         '',
         ' Name',
         '1Name',
         'A_B',
-        'A-B',
         'Hello!',
         'Nämé',
         'A  B',
@@ -849,7 +967,6 @@ void main() {
         '_Name',
         '1Name',
         'Two  Words',
-        'Two-Words',
         'Name_',
         ' Name',
         'Nämé',
@@ -1569,7 +1686,6 @@ void main() {
         'a' * 41,
         '_Name',
         '1Name',
-        'Two-Words',
         'Name_',
         ' Name',
         'Two  Words',
